@@ -2,6 +2,7 @@
  * Database CLI (runs on Node 24 with native TypeScript stripping).
  *   node scripts/db.ts migrate   apply supabase/migrations/*.sql in order (tracked in app_migrations)
  *   node scripts/db.ts seed      upsert data/seed/questions.json into the question bank
+ *   node scripts/db.ts ingest [source ...]   load etl/out/ingest/*.jsonl into the entity tables (see scripts/ingest.ts)
  *   node scripts/db.ts export-reviews  write console reviews of generated questions to etl/review/decisions.json
  *   node scripts/db.ts reset     DROP + recreate the public schema (local *_dev / *_test databases only)
  * Reads DATABASE_URL (use the Supabase *direct* or session connection string for migrations).
@@ -204,11 +205,12 @@ if (import.meta.main) {
     if (cmd === "migrate") await migrate(sql);
     else if (cmd === "seed") await seed(sql);
     else if (cmd === "export-reviews") await exportReviews(sql);
+    else if (cmd === "ingest") await (await import("./ingest.ts")).ingest(sql, withRetry, console.log, process.argv.slice(3));
     else if (cmd === "reset") {
       await reset(sql);
       await migrate(sql);
       await seed(sql);
-    } else throw new Error("usage: node scripts/db.ts migrate|seed|reset|export-reviews");
+    } else throw new Error("usage: node scripts/db.ts migrate|seed|reset|export-reviews|ingest [source ...]");
   } finally {
     await sql.end();
   }

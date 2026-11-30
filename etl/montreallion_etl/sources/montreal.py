@@ -98,5 +98,13 @@ def public_art(refresh: bool = False) -> tuple[list[dict], dict]:
             nm = " ".join(x for x in [(a.get("Prenom") or "").strip(), (a.get("Nom") or "").strip()] if x and x != "None")
             if nm:
                 names.append(nm)
-        out.append({"title": (w.get("Titre") or "").strip(), "area": (w.get("Arrondissement") or "").strip(), "artists": names})
+        def num(v):
+            try:
+                return float(str(v).replace(",", "."))
+            except (TypeError, ValueError):
+                return None
+
+        out.append({"title": (w.get("Titre") or "").strip(), "area": (w.get("Arrondissement") or "").strip(), "artists": names,
+                    "id": str(w.get("NoInterne") or "").strip(), "accession": (w.get("NumeroAccession") or "").strip(),
+                    "lat": num(w.get("CoordonneeLatitude")), "lon": num(w.get("CoordonneeLongitude"))})
     return out, info

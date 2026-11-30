@@ -502,4 +502,56 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     await sql`delete from answer_submissions where normalized_answer = 'zzunknown'`;
     await sql`delete from entities where external_id like 'wikidata:Q_test_%'`;
   });
+
+  it("ingestion loader: idempotent, incremental, resolves relationships later, keeps human verification, records jobs", async () => {
+    const ing = await import("../../scripts/ingest.ts");
+    const db = await import("../../scripts/db.ts");
+    const quiet = () => {};
+    const line = (id: string, name: string, rels: { predicate: string; object?: string; value?: string }[] = [], hash = name) => ({
+      content_hash: hash,
+      record: { source_id: "stm-gtfs", external_id: id, source_url: "https://www.stm.info/x", retrieved_at: "2026-11-30", metadata: { t: 1 } },
+      entity: {
+        external_id: id, canonical_name: name, name_en: name, name_fr: null, entity_type: "metro_station", lat: 45.5, lon: -73.6, description: null,
+        aliases: [{ alias: name, language: "en", alias_type: "label" }, { alias: `Old ${name}`, language: "en", alias_type: "historical" }],
+        relations: rels.map((r) => ({ predicate: r.predicate, object: r.object ?? null, value: r.value ?? null })),
+      },
+    });
+    const station = line("gtfs:test:S1", "Testville", [{ predicate: "served_by", object: "gtfs:test:route:9" }, { predicate: "opened", value: "1966" }]);
+    const first = await ing.ingestSource(sql, "stm-gtfs", [station], db.withRetry, quiet);
+    expect(first).toMatchObject({ records: 1, unchanged: 0, written: 1, entities: 1, aliases: 2, relations: 2 });
+    const rels = () => sql`select r.predicate, r.object_id, r.object_value from entity_relationships r join entities e on e.id = r.subject_id
+                            where e.external_id = 'gtfs:test:S1' order by r.predicate`;
+    // The line isn't loaded yet: its id is kept as a literal, nothing invented.
+    expect(await rels()).toEqual([{ predicate: "opened", object_id: null, object_value: "1966" }, { predicate: "served_by", object_id: null, object_value: "gtfs:test:route:9" }]);
+
+    // Same content again: nothing rewritten.
+    expect(await ing.ingestSource(sql, "stm-gtfs", [station], db.withRetry, quiet)).toMatchObject({ unchanged: 1, written: 0 });
+
+    // The line arrives later: the literal becomes a link.
+    await ing.ingestSource(sql, "stm-gtfs", [line("gtfs:test:route:9", "Line 9")], db.withRetry, quiet);
+    expect(await ing.resolveRelationships(sql)).toBe(1);
+    const [lineRow] = await sql`select id from entities where external_id = 'gtfs:test:route:9'`;
+    expect((await rels()).find((r) => r.predicate === "served_by")).toEqual({ predicate: "served_by", object_id: lineRow.id, object_value: null });
+
+    // A human verification survives a changed re-ingest; aliases are rewritten from the new record.
+    await sql`update entities set verification_status = 'verified' where external_id = 'gtfs:test:S1'`;
+    await ing.ingestSource(sql, "stm-gtfs", [line("gtfs:test:S1", "Testville-Centre", [], "v2")], db.withRetry, quiet);
+    const [e] = await sql`select canonical_name, verification_status from entities where external_id = 'gtfs:test:S1'`;
+    expect(e).toEqual({ canonical_name: "Testville-Centre", verification_status: "verified" });
+    const aliases = await sql`select alias from entity_aliases a join entities e on e.id = a.entity_id where e.external_id = 'gtfs:test:S1' order by alias`;
+    expect(aliases.map((a) => a.alias)).toEqual(["Old Testville-Centre", "Testville-Centre"]);
+    expect(await rels()).toEqual([]);
+
+    const jobs = await sql`select status, stats from ingestion_jobs where source_id = 'stm-gtfs' order by id`;
+    expect(jobs.length).toBeGreaterThanOrEqual(4);
+    expect(jobs.every((j) => j.status === "succeeded")).toBe(true);
+
+    // A line for the wrong source fails the job and is recorded as failed.
+    await expect(ing.ingestSource(sql, "osm", [station], db.withRetry, quiet)).rejects.toThrow(/stm-gtfs/);
+    const [failed] = await sql`select status, error from ingestion_jobs where source_id = 'osm' order by id desc limit 1`;
+    expect(failed.status).toBe("failed");
+
+    await sql`delete from entities where external_id like 'gtfs:test:%'`;
+    await sql`delete from source_records where external_id like 'gtfs:test:%'`;
+  });
 });

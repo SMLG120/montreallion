@@ -548,6 +548,15 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Performance fix:** Daily / Unlimited selection normalized every answer of every question (~20k strings) on each pick, which became slow on the 345-question bank (the 120-day selection test timed out). Answer keys are now computed lazily and cached per question object: ~1 ms per pick after the first (16 ms). Behaviour unchanged.
 - **Tests:** `test:db` 24/24 (new: entity / relationship / queue uniqueness, check constraints, pg_trgm lookup, RLS on every table; the re-run test covers the new migration). `npm run check` exit 0: 859 unit tests, typecheck, lint, ETL 43/43.
 
+## Montréallion 2.0 — step 4: ingestion connectors (2026-11-30, not yet committed or loaded on Neon)
+
+- **Connectors** (`etl/montreallion_etl/ingest.py`, `npm run etl:ingest [-- --source S]`): Montréal open data (areas, neighbourhoods, parks, cultural places, public art + artists), STM/REM GTFS (stations, lines, termini), OpenStreetMap (food places, cuisines, `wikidata=` links), Wikidata (31 relationship queries + island places + métro stations, merged per item), Wikipedia (article provenance: title, summary, categories, links). Built on the existing loaders and cache keys, so a cached run is offline (≈ 20 s). Output `etl/out/ingest/<source>.jsonl` (sorted by external id) + `summary.json`; a failing source is reported without stopping the others.
+- **Loader** (`scripts/ingest.ts`, `npm run db:ingest [-- source]`): incremental by content hash, chunked transactions with the seed's retry rule, rewrites changed entities' aliases and relationships, never resets a human verification, resolves relationship literals to entities once loaded, one `ingestion_jobs` row per source. Local load of everything: 4 s; repeat load writes nothing.
+- **Measured:** 20,127 records, 20,087 entities (Wikidata 11,228, OSM 7,224, city 1,537, GTFS 98), 24,778 relationships (1,508 linked across sources on load; the rest point at entities not ingested yet), 40 Wikipedia records.
+- **Fix:** public artworks used title + borough as id, collapsing 9 distinct untitled works ("Sans titre"); they now use the collection's internal number (`NoInterne`) and carry coordinates. The question bank is unchanged (rebuild diff: build date only, not committed).
+- **Docs:** `docs/data-sources.md` (sources, licences, fetching rules, ids, ingestion).
+- **Tests:** ETL 52/52 (new `test_ingest.py`, synthetic inputs: validation, hashing, GTFS / OSM / Wikidata records, Wikipedia summary, deterministic output, failure isolation). `test:db` 25/25 (new: loader idempotency, incremental rewrite, late relationship resolution, verification kept, job rows, wrong-source failure). `npm run check` exit 0.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

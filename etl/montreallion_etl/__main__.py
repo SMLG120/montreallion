@@ -2,6 +2,7 @@
 
   python3 -m montreallion_etl build [--refresh]          fetch → … → publish data/generated/questions.generated.json
   python3 -m montreallion_etl audit [--before REF]         docs/QUESTION_AUDIT.md (counts, difficulty, duplicates, gaps)
+  python3 -m montreallion_etl ingest [--source S ...] [--refresh]   entity + provenance records → etl/out/ingest/*.jsonl
   python3 -m montreallion_etl map                         public/map/*.geojson layers (phase D)
   python3 -m montreallion_etl review list [--status S] [--template T]
   python3 -m montreallion_etl review show ID
@@ -31,6 +32,9 @@ def main(argv: list[str] | None = None) -> None:
     b = sub.add_parser("build")
     b.add_argument("--refresh", action="store_true", help="re-download all sources (ignores cache)")
     sub.add_parser("map")
+    ing = sub.add_parser("ingest")
+    ing.add_argument("--source", action="append", help="limit to a source (repeatable); default all")
+    ing.add_argument("--refresh", action="store_true", help="re-download (ignores cache)")
     au = sub.add_parser("audit")
     au.add_argument("--before", default="HEAD", help="git ref for the 'before' counts")
     r = sub.add_parser("review")
@@ -47,6 +51,14 @@ def main(argv: list[str] | None = None) -> None:
 
         stats = build(refresh=a.refresh)
         print(json.dumps({k: v for k, v in stats.items() if k != "seed_report"}))
+        return
+
+    if a.cmd == "ingest":
+        from .ingest import run
+
+        stats = run(a.source, refresh=a.refresh)
+        if any(v.get("status") != "ok" for v in stats.values()):
+            sys.exit(1)
         return
 
     if a.cmd == "audit":
