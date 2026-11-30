@@ -609,4 +609,58 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
 
     await sql`delete from entities where external_id in ('wikidata:QL1', 'wikidata:QL2', 'osm:node/L1', 'osm:node/L2', 'gtfs:test:L1')`;
   });
+
+  it("validator stage 4 (entity match), referee evidence, and the LLM gateway's budget ledger", async () => {
+    const ing = await import("../../scripts/ingest.ts");
+    const db = await import("../../scripts/db.ts");
+    const { entityMatch } = await import("../../src/lib/server/entity-match.ts");
+    const { gatherEvidence } = await import("../../src/lib/server/referee.ts");
+    const { Gateway, BudgetExceeded, LlmError } = await import("../../src/lib/server/llm.ts");
+    const { z } = await import("zod");
+    const quiet = () => {};
+    const [qa, qb] = await sql<{ question_id: string; slug: string; refs: string[] }[]>`
+      select question_id, slug, refs from answers where question_id = (select question_id from answers group by question_id having count(*) >= 5 order by question_id limit 1)
+      order by slug limit 2`;
+    const qid = qa.question_id;
+    const ent = (id: string, name: string, aliases: string[]) => ({
+      content_hash: id + aliases.join(),
+      record: { source_id: "wikidata", external_id: id, source_url: `https://example.org/${id}`, retrieved_at: "2026-11-30", metadata: {} },
+      entity: { external_id: id, canonical_name: name, name_en: name, name_fr: null, entity_type: "place", lat: null, lon: null, description: null,
+                aliases: aliases.map((alias) => ({ alias, alias_type: "alias", language: null })), relations: [] },
+    });
+    await ing.ingestSource(sql, "wikidata", [ent("wikidata:QVA", "Zorblax Hall", ["Old Zorblax Hall", "Quimby Tower"]), ent("wikidata:QVB", "Quimby Tower", []),
+                                             ent("wikidata:QVC", "Plinkett Arena", ["Old Zorblax Hall Annex"])], db.withRetry, quiet);
+    try {
+      await sql`update answers set refs = ${["wikidata:QVA"]} where question_id = ${qid} and slug = ${qa.slug}`;
+      expect(await entityMatch(sql, qid, "oldzorblaxhall")).toEqual({ kind: "match", answerId: qa.slug }); // historical alias of the answer's entity
+      expect(await entityMatch(sql, qid, "nothingknown")).toEqual({ kind: "none" });
+      // "Quimby Tower" is an alias of the answer, but also the name of another entity that isn't an answer: not decided.
+      expect(await entityMatch(sql, qid, "quimbytower")).toEqual({ kind: "none" });
+      await sql`update answers set refs = ${["wikidata:QVB"]} where question_id = ${qid} and slug = ${qb.slug}`;
+      expect(await entityMatch(sql, qid, "quimbytower")).toEqual({ kind: "ambiguous" }); // now it names two answers
+
+      const ev = await gatherEvidence(sql, "Zorblax Hal");
+      expect(ev[0]).toMatchObject({ id: "wikidata:QVA", url: "https://example.org/wikidata:QVA" });
+
+      const provider = { name: "fake", model: "test-model", completeJson: async () => ({ data: { ok: true }, inputTokens: 1000, outputTokens: 1000, model: "test-model" }) };
+      const parser = z.object({ ok: z.boolean() });
+      const gw = new Gateway(provider, sql, { maxRequestsPerRun: 1, monthlyBudgetUsd: 100 }, "referee");
+      expect(await gw.ask("s", "u", {}, parser)).toEqual({ ok: true });
+      await expect(gw.ask("s", "u", {}, parser)).rejects.toThrow(BudgetExceeded);
+      const [row] = await sql`select purpose, provider, input_tokens, cost_usd::float as cost, ok from ai_usage where model = 'test-model'`;
+      expect(row).toEqual({ purpose: "referee", provider: "fake", input_tokens: 1000, cost: 0.03, ok: true }); // unknown model → highest price
+      await expect(new Gateway(provider, sql, { maxRequestsPerRun: 5, monthlyBudgetUsd: 0.01 }, "referee").ask("s", "u", {}, parser)).rejects.toThrow(BudgetExceeded);
+      const bad = new Gateway({ ...provider, completeJson: async () => ({ data: { ok: "yes" }, inputTokens: 1, outputTokens: 1, model: "test-model" }) },
+                              sql, { maxRequestsPerRun: 5, monthlyBudgetUsd: 100 }, "referee");
+      await expect(bad.ask("s", "u", {}, parser)).rejects.toThrow(LlmError);
+      await expect(bad.ask("s", "u", {}, parser)).rejects.toThrow(LlmError);
+      await expect(bad.ask("s", "u", {}, parser)).rejects.toThrow(/disabled/); // two failures in a row
+      expect((await sql`select count(*)::int as n from ai_usage where model = 'test-model' and not ok`)[0].n).toBe(2);
+    } finally {
+      await sql`update answers set refs = ${qa.refs} where question_id = ${qid} and slug = ${qa.slug}`;
+      await sql`update answers set refs = ${qb.refs} where question_id = ${qid} and slug = ${qb.slug}`;
+      await sql`delete from ai_usage where model = 'test-model'`;
+      await sql`delete from entities where external_id in ('wikidata:QVA', 'wikidata:QVB', 'wikidata:QVC')`;
+    }
+  });
 });

@@ -1,0 +1,47 @@
+{
+  "note": "Answer-validation test dataset (Montréallion 2.0 step 7). Synthetic question; every case names the stage that must decide it. 'unknown' = no deterministic stage decides: the input is queued as pending review, never accepted.",
+  "question": {
+    "id": "fixture-landmarks",
+    "category": "history",
+    "scope": "island",
+    "prompt": { "en": "Name a Montréal landmark.", "fr": "Nommez un lieu emblématique de Montréal." },
+    "eligibility": { "en": "Fixture landmarks only.", "fr": "Lieux de l'exemple seulement." },
+    "verification": "editor-curated",
+    "reviewStatus": "approved",
+    "sources": [{ "title": "Fixture", "url": "https://example.org/fixture", "license": "CC0", "retrieved": "2026-11-30" }],
+    "ambiguous": ["Jean"],
+    "answers": [
+      { "id": "mount-royal", "en": "Mount Royal", "fr": "Mont Royal", "aliases": ["Mont-Royal"], "est": 10 },
+      { "id": "old-port", "en": "Old Port of Montreal", "fr": "Vieux-Port de Montréal", "aliases": ["Old Port", "Vieux-Port"], "est": 20 },
+      { "id": "oratory", "en": "Saint Joseph's Oratory", "fr": "Oratoire Saint-Joseph", "aliases": ["Oratoire Saint-Joseph du Mont-Royal"], "est": 30 },
+      { "id": "olympic-stadium", "en": "Olympic Stadium", "fr": "Stade olympique", "aliases": ["The Big O"], "est": 15 },
+      { "id": "jacques-cartier-bridge", "en": "Jacques Cartier Bridge", "fr": "Pont Jacques-Cartier", "aliases": ["Montreal Harbour Bridge"], "est": 40 },
+      { "id": "jean-talon-market", "en": "Jean-Talon Market", "fr": "Marché Jean-Talon", "aliases": [], "est": 35 },
+      { "id": "jean-drapeau-park", "en": "Jean-Drapeau Park", "fr": "Parc Jean-Drapeau", "aliases": [], "est": 45 }
+    ]
+  },
+  "cases": [
+    { "kind": "correct", "input": "Olympic Stadium", "outcome": "accepted", "stage": "exact", "answerId": "olympic-stadium" },
+    { "kind": "correct", "input": "  Mount   Royal ", "outcome": "accepted", "stage": "exact", "answerId": "mount-royal" },
+    { "kind": "english", "input": "Old Port", "outcome": "accepted", "stage": "exact", "answerId": "old-port" },
+    { "kind": "french", "input": "Stade olympique", "outcome": "accepted", "stage": "exact", "answerId": "olympic-stadium" },
+    { "kind": "french", "input": "Vieux Port", "outcome": "accepted", "stage": "normalized", "answerId": "old-port" },
+    { "kind": "accented", "input": "Marche Jean Talon", "outcome": "accepted", "stage": "normalized", "answerId": "jean-talon-market" },
+    { "kind": "accented", "input": "MARCHÉ JEAN-TALON", "outcome": "accepted", "stage": "normalized", "answerId": "jean-talon-market" },
+    { "kind": "accented", "input": "oratoire st-joseph", "outcome": "accepted", "stage": "normalized", "answerId": "oratory" },
+    { "kind": "punctuation", "input": "Saint Josephs Oratory!", "outcome": "accepted", "stage": "normalized", "answerId": "oratory" },
+    { "kind": "alternative spelling", "input": "Olimpic Stadium", "outcome": "accepted", "stage": "fuzzy", "answerId": "olympic-stadium" },
+    { "kind": "alternative spelling", "input": "Jaques Cartier Bridge", "outcome": "accepted", "stage": "fuzzy", "answerId": "jacques-cartier-bridge" },
+    { "kind": "historical", "input": "Montreal Harbour Bridge", "outcome": "accepted", "stage": "exact", "answerId": "jacques-cartier-bridge" },
+    { "kind": "duplicate", "input": "Mont-Royal", "outcome": "accepted", "stage": "exact", "answerId": "mount-royal" },
+    { "kind": "duplicate", "input": "the big o", "outcome": "accepted", "stage": "normalized", "answerId": "olympic-stadium" },
+    { "kind": "ambiguous", "input": "Jean", "outcome": "ambiguous" },
+    { "kind": "incorrect", "input": "Eiffel Tower", "outcome": "unknown" },
+    { "kind": "incorrect", "input": "Toronto", "outcome": "unknown" },
+    { "kind": "incorrect", "input": "Olympia Studio", "outcome": "unknown" },
+    { "kind": "incorrect", "input": "Old", "outcome": "unknown" },
+    { "kind": "outdated", "input": "Montreal Forum", "outcome": "unknown" },
+    { "kind": "outdated", "input": "Expo 67 site", "outcome": "unknown" },
+    { "kind": "empty", "input": "   ", "outcome": "unknown" }
+  ]
+}

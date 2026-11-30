@@ -591,6 +591,26 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
   - The content hash includes the explanation only when present, so existing hashes and approvals are unchanged.
 - **Tests:** ETL 82/82 (new `test_generate.py`, 16 tests), `npm run check` OK, `test:db` 27/27. Docs: `docs/ai-generation.md`.
 
+## Montréallion 2.0 — step 7: multi-stage answer validator (2026-11-30, not yet committed)
+
+- **Validator** (`src/lib/game/validate.ts`): five stages, in order.
+  1. Exact, as written.
+  2. Normalized.
+  3. Bounded fuzzy match.
+  4. Entity match (`entity-match.ts`): accepts only if every entity group with that name belongs to one answer.
+  5. AI referee (`referee.ts`): async only, never accepts.
+  
+  Outcomes are accepted / ambiguous / unknown, and unknown stays pending.
+- **AI:** TS gateway (`llm.ts`). Claude via `@anthropic-ai/sdk` 1.8.0 (pinned), structured output, refusal fallback. Monthly budget checked against `ai_usage`, every call logged, two failures in a row stop it. Without a key it is off, the current state.
+- **Referee:** structured verdict (valid / valid_missing / duplicate / incorrect / ambiguous / outdated). Guardrails:
+  - keeps only supplied sources;
+  - requires real answer ids, and evidence for missing answers;
+  - checks the accept flag against the verdict;
+  - screens injection and spam before any call.
+- **Test dataset:** `tests/fixtures/answer-validation.json`, 22 cases across every category the brief lists.
+- **Tests:** unit 32 new; integration +1 (entity match, evidence, budget ledger). `.env.example` documents the AI variables. Docs: `docs/answer-validation.md`.
+- **Not yet:** live gameplay still uses stages 1–3. Stage 4 is wired in at step 11 (entity data is not on Neon yet), and the queue and worker come in step 8.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.
