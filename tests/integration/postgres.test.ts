@@ -663,4 +663,104 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
       await sql`delete from entities where external_id in ('wikidata:QVA', 'wikidata:QVB', 'wikidata:QVC')`;
     }
   });
+
+  it("unknown-answer queue: idempotent harvest, deterministic + entity verification, AI pre-screen once, human decisions survive a reseed", async () => {
+    const ing = await import("../../scripts/ingest.ts");
+    const db = await import("../../scripts/db.ts");
+    const uq = await import("../../src/lib/server/unknown-answers.ts");
+    const { Gateway } = await import("../../src/lib/server/llm.ts");
+    const quiet = () => {};
+    const players = ["cccccccc-cccc-4ccc-8ccc-cccccccccc01", "cccccccc-cccc-4ccc-8ccc-cccccccccc02", "cccccccc-cccc-4ccc-8ccc-cccccccccc03"];
+    const [qa, qb] = await sql<{ question_id: string; slug: string; label_en: string; refs: string[] }[]>`
+      select question_id, slug, label_en, refs from answers where question_id = (select question_id from answers group by question_id having count(*) >= 5 order by question_id limit 1)
+      order by slug limit 2`;
+    const qid = qa.question_id;
+    const [{ id: model }] = await sql<{ id: string }[]>`select id from rarity_models limit 1`;
+    await ing.ingestSource(sql, "wikidata", [{
+      content_hash: "uq1", record: { source_id: "wikidata", external_id: "wikidata:QUQ", source_url: "https://example.org/QUQ", retrieved_at: "2026-11-30", metadata: {} },
+      entity: { external_id: "wikidata:QUQ", canonical_name: "Vandelay Plaza", name_en: "Vandelay Plaza", name_fr: null, entity_type: "place", lat: null, lon: null, description: null,
+                aliases: [{ alias: "Old Vandelay Square", alias_type: "historical", language: null }], relations: [] },
+    }], db.withRetry, quiet);
+    await sql`update answers set refs = ${["wikidata:QUQ"]} where question_id = ${qid} and slug = ${qa.slug}`;
+    const submit = async (player: string, inputs: [string, "correct" | "incorrect"][]) => {
+      await sql`insert into players (id) values (${player}) on conflict do nothing`;
+      const [s] = await sql<{ id: string }[]>`insert into sessions (player_id, mode, rarity_model_id, question_ids) values (${player}, 'unlimited', ${model}, ${inputs.map(() => qid)}) returning id`;
+      const [ans] = await sql<{ id: string }[]>`select id from answers where question_id = ${qid} and slug = ${qb.slug}`;
+      for (const [i, [input, status]] of inputs.entries()) {
+        await sql`insert into submissions (session_id, position, question_id, input, status, answer_id, score, elapsed_ms)
+                  values (${s.id}, ${i}, ${qid}, ${input}, ${status}, ${status === "correct" ? ans.id : null}, ${status === "correct" ? 50 : 0}, 1000)`;
+      }
+    };
+    const entry = async (key: string) =>
+      (await sql<{ id: string; submission_count: number; player_count: number; validation_status: string; review_status: string }[]>`
+        select id::text, submission_count, player_count, validation_status, review_status from answer_submissions where question_id = ${qid} and normalized_answer = ${key}`)[0];
+    try {
+      await submit(players[0], [["Old Vandelay Square", "incorrect"], ["Frobnicate Gardens", "incorrect"], ["frobnicate  gardens!", "incorrect"], [qb.label_en, "correct"],
+                                ["see https://spam.example", "incorrect"], ["Brambleworth Lane", "incorrect"]]);
+      await submit(players[1], [["Frobnicate Gardens", "incorrect"], ["Brambleworth Lane", "incorrect"]]);
+      const h1 = await uq.harvest(sql, { batch: 3 }, quiet); // several batches
+      expect(h1.skipped).toBeGreaterThanOrEqual(1);
+      expect(await entry("frobnicategardens")).toMatchObject({ submission_count: 3, player_count: 2, validation_status: "pending", review_status: "open" });
+      expect(await entry("seespamexample")).toBeUndefined();
+      // Re-running harvest counts nothing twice.
+      expect((await uq.harvest(sql, {}, quiet)).scanned).toBe(0);
+      expect(await entry("frobnicategardens")).toMatchObject({ submission_count: 3, player_count: 2 });
+
+      // A reviewer has since added "Brambleworth Lane" as an alias: the queue entry closes as a duplicate.
+      await sql`insert into answer_aliases (answer_id, question_id, alias, normalized_key, is_label, source)
+                select id, question_id, 'Brambleworth Lane', 'brambleworthlane', false, 'appeal' from answers where question_id = ${qid} and slug = ${qb.slug}`;
+      const calls: string[] = [];
+      const provider = { name: "fake", model: "test-referee", completeJson: async (_s: string, user: string) => {
+        calls.push(user);
+        return { data: { verdict: "incorrect", accepted: false, canonical_answer: "", matched_answer_id: "", confidence: 0.8, reasoning: "Not in the set.",
+                         supporting_sources: [], review_required: true }, inputTokens: 10, outputTokens: 10, model: "test-referee" };
+      } };
+      const gw = new Gateway(provider, sql, { maxRequestsPerRun: 10, monthlyBudgetUsd: 100 }, "referee");
+      const v = await uq.verify(sql, { gateway: gw, minPlayersForAi: 2, questionIds: [qid] }, quiet);
+      expect(v).toMatchObject({ duplicate: 1, entity_match: 1 });
+      expect(await entry("brambleworthlane")).toMatchObject({ validation_status: "duplicate", review_status: "auto" });
+      // Entity match: a former name of the answer's entity → alias added automatically, decision recorded.
+      expect(await entry("oldvandelaysquare")).toMatchObject({ validation_status: "entity_match", review_status: "auto" });
+      expect(await sql`select source from answer_aliases where question_id = ${qid} and normalized_key = 'oldvandelaysquare'`).toEqual([{ source: "entity" }]);
+      // Unresolved, typed by 2 players → one AI pre-screen, advisory; the entry stays open for a person.
+      const frob = await entry("frobnicategardens");
+      expect(frob).toMatchObject({ validation_status: "pending", review_status: "open" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toContain('"submitted_answer": "Frobnicate Gardens"');
+      expect(await sql`select reviewer, decision from answer_reviews where answer_submission_id = ${frob.id}`).toEqual([{ reviewer: "ai:test-referee", decision: "incorrect" }]);
+      await uq.verify(sql, { gateway: gw, minPlayersForAi: 2, questionIds: [qid] }, quiet);
+      expect(calls).toHaveLength(1); // same question version: not sent again
+
+      // Human decisions.
+      expect(await uq.decide(sql, Number(frob.id), "valid", "tester")).toBe("need_answer");
+      expect(await uq.decide(sql, Number(frob.id), "valid_missing", "tester")).toBe("need_name");
+      expect(await uq.decide(sql, Number(frob.id), "valid", "tester", { answerSlug: qb.slug })).toBe("ok");
+      expect(await uq.decide(sql, Number(frob.id), "incorrect", "tester")).toBe("not_open");
+      expect(await entry("frobnicategardens")).toMatchObject({ validation_status: "accepted", review_status: "reviewed" });
+      await submit(players[2], [["Quuxworth Fields", "incorrect"]]);
+      await uq.harvest(sql, {}, quiet);
+      const quux = await entry("quuxworthfields");
+      expect(await uq.decide(sql, Number(quux.id), "valid_missing", "tester", { canonical: "Quuxworth Fields", note: "Listed in the borough register." })).toBe("ok");
+      expect((await uq.missingAnswers(sql)).find((r) => r.question_id === qid)).toMatchObject({ input: "Quuxworth Fields", canonical: "Quuxworth Fields", reviewer: "admin:tester", players: 1 });
+      // A second identical input later is counted on the decided entry, not re-queued.
+      await submit(players[1], [["Frobnicate Gardens", "incorrect"]]);
+      await uq.harvest(sql, {}, quiet);
+      expect(await entry("frobnicategardens")).toMatchObject({ submission_count: 4, player_count: 2, review_status: "reviewed" });
+
+      // Reviewed and entity aliases survive a reseed, and the game accepts them.
+      await db.seed(sql, quiet);
+      expect((await sql`select source from answer_aliases where question_id = ${qid} and source in ('review', 'entity') order by source`).map((r) => r.source)).toEqual(["entity", "review"]);
+      delete g.__mlBank;
+      const { validateLocal } = await import("@/lib/game/validate");
+      expect(validateLocal((await m.bank.getBank()).get(qid), "Frobnicate Gardens")).toEqual({ outcome: "accepted", stage: "exact", answerId: qb.slug });
+    } finally {
+      await sql`update answers set refs = ${qa.refs} where question_id = ${qid} and slug = ${qa.slug}`;
+      await sql`delete from answer_aliases where question_id = ${qid} and (source in ('review', 'entity') or normalized_key = 'brambleworthlane')`;
+      await sql`delete from answer_submissions where question_id = ${qid}`;
+      await sql`delete from players where id = any(${players})`;
+      await sql`delete from ai_usage where model = 'test-referee'`;
+      await sql`delete from entities where external_id = 'wikidata:QUQ'`;
+      delete g.__mlBank;
+    }
+  });
 });

@@ -5,6 +5,7 @@ import { questionSchema } from "../../src/lib/game/schema";
 import type { QuestionDef } from "../../src/lib/game/types";
 import { validateAnswer, validateLocal } from "../../src/lib/game/validate";
 import { AnthropicProvider, Gateway, LlmError } from "../../src/lib/server/llm";
+import { queueable } from "../../src/lib/server/unknown-answers";
 import {
   applyGuardrails,
   buildUserMessage,
@@ -124,5 +125,12 @@ describe("Anthropic provider", () => {
     for (const stop of ["refusal", "max_tokens"]) {
       await expect(new AnthropicProvider("claude-opus-5-5", "medium", client("{}", stop).client).completeJson("s", "u", {}, 10)).rejects.toThrow(LlmError);
     }
+  });
+});
+
+describe("unknown-answer queue", () => {
+  it("never queues spam-like or useless inputs", () => {
+    for (const bad of ["", " x ", "12345", "visit www.spam.example", "me@spam.example", "a\u0007b", "y".repeat(121)]) expect(queueable(bad), bad).toBe(false);
+    for (const ok of ["Le Big O", "Biodôme", "Rue Saint-Denis"]) expect(queueable(ok), ok).toBe(true);
   });
 });

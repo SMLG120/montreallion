@@ -142,9 +142,9 @@ async function seedQuestion(tx: postgres.TransactionSql, version: string, q: Ban
   const slugs = q.answers.map((a) => a.id);
   await tx`delete from answers where question_id = ${q.id} and slug <> all(${slugs})`; // fails if a removed answer was ever played
   await tx`delete from answer_aliases where question_id = ${q.id} and source = 'seed'`;
-  // A file label/alias always wins over an appeal alias with the same key.
+  // A file label/alias always wins over an appeal/review/entity alias with the same key.
   const fileKeys = q.answers.flatMap((a) => [a.en, a.fr ?? "", ...a.aliases]).map(normalizeAnswer).filter(Boolean);
-  await tx`delete from answer_aliases where question_id = ${q.id} and source = 'appeal' and normalized_key = any(${fileKeys})`;
+  await tx`delete from answer_aliases where question_id = ${q.id} and source <> 'seed' and normalized_key = any(${fileKeys})`;
 
   // Batched: one multi-row upsert per 500 answers instead of one round trip each.
   const idBySlug = new Map<string, number>();

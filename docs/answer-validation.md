@@ -74,7 +74,37 @@ The referee is used only when the deterministic stages can't decide, and never o
 - `tests/unit/validator.test.ts`: the dataset, stage 4 rules, referee guardrails and response parsing, input screening, and provider request shape and errors.
 - `tests/integration/postgres.test.ts`: entity matching against real tables (historical alias, a name shared with a non-answer, a name shared by two answers), pg_trgm evidence lookup, and the gateway's `ai_usage` ledger, caps and failure cut-off.
 
+## Unknown-answer queue (step 8)
+
+The game path does not change: every answer is already stored in `submissions`, and a rejected answer stays rejected in that game. A worker processes the rest offline (`src/lib/server/unknown-answers.ts`, `npm run unknown -- run`):
+
+1. **Harvest.** Incorrect inputs since the last run become queue entries in `answer_submissions`, one per question and normalized input.
+   - Each entry counts submissions and distinct players (`answer_submission_players`).
+   - A watermark in `worker_state` means a re-run never counts a submission twice.
+   - Spam-like inputs (links, emails, no letters, control characters) are never queued.
+   - Each question's open queue is capped at 500.
+   - An input that was already decided is only counted again, never re-queued.
+2. **Deterministic check.** Stages 1–4 run again against the current answers:
+   - it now matches (an alias was added since) → `duplicate`, closed;
+   - it is ambiguous → `ambiguous`, closed;
+   - it is an entity match → the input is added as an alias (source `entity`) and closed as `entity_match`. This is the only automatic acceptance.
+3. **AI pre-screen.** An input still undecided after at least `AI_MIN_PLAYERS` distinct players (default 2) typed it goes to the referee once per question version (`ai_reviewed_for` = content hash).
+   - The opinion is stored in `answer_reviews` as `ai:<model>`.
+   - The entry stays open.
+   - Without a key, or over budget, nothing is sent and entries simply wait.
+4. **Human decision** (`decide`; admin screen in step 10):
+   - `valid` adds the input as an alias of the chosen answer (source `review`), using the same checks as appeals (no ambiguous or taken keys);
+   - `valid_missing` needs a canonical name and is exported with `npm run unknown -- export` to `etl/review/missing-answers.json`, so new answers go through the sourced content workflow rather than straight into production;
+   - other decisions just close the entry.
+
+Every decision (deterministic, entity, AI, human) is a row in `answer_reviews`. Aliases added by reviews, entity matches and appeals survive `db:seed`, unless the question file now lists the same key itself.
+
+**Order of entries.** Most distinct players first, then most submissions.
+
+**Effect on players.** An accepted alias works for future players. Past scores and frozen dailies are not changed.
+
 ## Not yet
 
 - **Gameplay:** stage 4 is not yet called by live gameplay; that comes in step 11, and the production entity tables are not loaded yet. Today's game uses stages 1–3, as before.
-- **Queue:** the unknown-answer queue and the worker that calls the referee (`answer_submissions` / `answer_reviews`) come in step 8.
+- **Admin screen:** the queue screen and the decision buttons come in step 10.
+- **Schedule:** the scheduled run comes in step 12.

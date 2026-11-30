@@ -45,11 +45,12 @@ export class AnthropicProvider implements LlmProvider {
   readonly name = "anthropic";
   private readonly client: Anthropic;
 
-  constructor(
-    readonly model = "claude-opus-5-5",
-    private readonly effort: Effort = "medium",
-    client?: Anthropic,
-  ) {
+  readonly model: string;
+  private readonly effort: Effort;
+  // Plain fields, not parameter properties: scripts run this file under Node's type stripping.
+  constructor(model = "claude-opus-5-5", effort: Effort = "medium", client?: Anthropic) {
+    this.model = model;
+    this.effort = effort;
     // The SDK retries 408/409/429/5xx and connection errors with back-off.
     this.client = client ?? new Anthropic({ maxRetries: 3, timeout: 120_000 });
   }
@@ -107,12 +108,16 @@ export class Gateway {
   spent = 0;
   private failuresInRow = 0;
 
-  constructor(
-    readonly provider: LlmProvider,
-    private readonly sql: Sql,
-    private readonly cfg: Pick<AiConfig, "maxRequestsPerRun" | "monthlyBudgetUsd">,
-    private readonly purpose: Purpose,
-  ) {}
+  readonly provider: LlmProvider;
+  private readonly sql: Sql;
+  private readonly cfg: Pick<AiConfig, "maxRequestsPerRun" | "monthlyBudgetUsd">;
+  private readonly purpose: Purpose;
+  constructor(provider: LlmProvider, sql: Sql, cfg: Pick<AiConfig, "maxRequestsPerRun" | "monthlyBudgetUsd">, purpose: Purpose) {
+    this.provider = provider;
+    this.sql = sql;
+    this.cfg = cfg;
+    this.purpose = purpose;
+  }
 
   get available() {
     return this.failuresInRow < 2;

@@ -12,9 +12,9 @@
  */
 import type { Sql } from "postgres";
 import { z } from "zod";
-import { editDistance, normalizeAnswer } from "../game/normalize";
+import { editDistance, normalizeAnswer } from "../game/normalize.ts";
 import type { QuestionDef } from "../game/types";
-import { type Gateway, LlmError } from "./llm";
+import { type Gateway, LlmError } from "./llm.ts";
 
 export const VERDICTS = ["valid", "valid_missing", "duplicate", "incorrect", "ambiguous", "outdated"] as const;
 export type Verdict = (typeof VERDICTS)[number];

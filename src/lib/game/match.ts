@@ -1,4 +1,4 @@
-import { editDistance, normalizeAnswer, normalizeWords, typoBudget } from "./normalize";
+import { editDistance, normalizeAnswer, normalizeWords, typoBudget } from "./normalize.ts";
 import type { QuestionDef } from "./types";
 
 export type MatchResult =

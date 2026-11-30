@@ -611,6 +611,18 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Tests:** unit 32 new; integration +1 (entity match, evidence, budget ledger). `.env.example` documents the AI variables. Docs: `docs/answer-validation.md`.
 - **Not yet:** live gameplay still uses stages 1–3. Stage 4 is wired in at step 11 (entity data is not on Neon yet), and the queue and worker come in step 8.
 
+## Montréallion 2.0 — step 8: asynchronous unknown-answer verification (2026-11-30, not yet committed)
+
+- **Worker:** `npm run unknown -- harvest|verify [N]|run [N]|export` (`src/lib/server/unknown-answers.ts`). It runs off the request path, and the game is unchanged.
+- **Harvest:** incorrect submissions → `answer_submissions`. Entries are deduplicated per question and normalized input, and count submissions and distinct players. A watermark (`worker_state`) means re-runs never double-count. Spam-like inputs are skipped, and each question's open queue is capped at 500.
+- **Verify:**
+  - stages 1–4 again: now-matching → duplicate; ambiguous → closed; entity match → alias (source `entity`), the one automatic acceptance;
+  - still unknown and typed by at least 2 players → the AI referee once per question version. The opinion is advisory and the entry stays open.
+- **Decide:** `valid` → alias (source `review`); `valid_missing` → exported to `etl/review/missing-answers.json` for the content workflow. Every decision is logged in `answer_reviews`.
+- **Migration `20261130000003`:** additive. It adds `answer_submission_players`, `worker_state` and two columns, and widens the alias sources. Reseeding keeps review, entity and appeal aliases.
+- **Tests:** unit +1; integration +1 (the full queue flow, AI called once, survives a reseed).
+- **Not yet:** the admin queue screen (step 10), the schedule (step 12), live stage 4 (step 11).
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

@@ -12,8 +12,8 @@
  * Stages 1–4 are deterministic and may accept. Stage 5 never accepts: whatever it says, an unknown answer stays
  * pending until a person decides (owner decision 2026-11-30).
  */
-import { matchAnswer } from "./match";
-import { normalizeAnswer } from "./normalize";
+import { matchAnswer } from "./match.ts";
+import { normalizeAnswer } from "./normalize.ts";
 import type { QuestionDef } from "./types";
 
 export type DeterministicStage = "exact" | "normalized" | "fuzzy" | "entity";
