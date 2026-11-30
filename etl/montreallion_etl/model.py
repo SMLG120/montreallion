@@ -51,6 +51,12 @@ class Candidate:
     difficulty: str | None = None
     # "person" when every answer is a person, so the game accepts a unique surname. Not part of the content hash.
     answer_type: str | None = None
+    # Generation engine (step 6) only; all absent for template questions, so their content hashes are unchanged.
+    explanation: dict[str, str] | None = None  # EN/FR; part of the content hash when present (players see it)
+    confidence: float | None = None  # 0–1, see generate.confidence()
+    ai: dict | None = None  # {"model", "fields"} when an LLM drafted part of the text
+    interest: float | None = None
+    approved_by: str | None = None  # "policy:…" when an approval policy, not a person, approved it
 
     def content_hash(self) -> str:
         """Changes whenever the playable content changes, invalidating earlier review decisions."""
@@ -60,6 +66,8 @@ class Candidate:
             "answers": sorted([a.id, a.en, a.fr, sorted(a.aliases)] for a in self.answers),  # type: ignore[type-var]
             "ambiguous": sorted(self.ambiguous),
         }
+        if self.explanation:
+            payload["explanation"] = self.explanation
         return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
     def to_json(self) -> dict:
@@ -76,7 +84,15 @@ class Candidate:
             "sources": self.sources,
             **({"ambiguous": sorted(self.ambiguous)} if self.ambiguous else {}),
             "estBasis": self.est_basis,
-            "generator": {"template": self.template, "concept": self.concept, "contentHash": self.content_hash()},
+            **({"explanation": self.explanation} if self.explanation else {}),
+            "generator": {
+                "template": self.template,
+                "concept": self.concept,
+                "contentHash": self.content_hash(),
+                **({"confidence": self.confidence} if self.confidence is not None else {}),
+                **({"ai": self.ai} if self.ai else {}),
+                **({"approvedBy": self.approved_by} if self.approved_by else {}),
+            },
             "answers": [
                 {
                     "id": a.id,

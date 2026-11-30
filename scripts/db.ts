@@ -116,16 +116,18 @@ type BankQuestion = ReturnType<typeof bankFileSchema.parse>["questions"][number]
 
 async function seedQuestion(tx: postgres.TransactionSql, version: string, q: BankQuestion) {
   const hash = questionContentHash(q);
-  await tx`insert into questions (id, category_id, scope, prompt_en, prompt_fr, eligibility_en, eligibility_fr, verification, review_status, ambiguous_keys, bank_version, est_basis, generator, content_hash, difficulty, answer_type)
+  await tx`insert into questions (id, category_id, scope, prompt_en, prompt_fr, eligibility_en, eligibility_fr, verification, review_status, ambiguous_keys, bank_version, est_basis, generator, content_hash, difficulty, answer_type, explanation_en, explanation_fr)
            values (${q.id}, ${q.category}, ${q.scope}, ${q.prompt.en}, ${q.prompt.fr}, ${q.eligibility.en}, ${q.eligibility.fr},
                    ${q.verification}, ${q.reviewStatus}, ${q.ambiguous ?? []}, ${version}, ${q.estBasis ?? "editor-estimate"},
-                   ${q.generator ? tx.json(q.generator) : null}, ${hash}, ${q.difficulty ?? null}, ${q.answerType ?? null})
+                   ${q.generator ? tx.json(q.generator) : null}, ${hash}, ${q.difficulty ?? null}, ${q.answerType ?? null},
+                   ${q.explanation?.en ?? null}, ${q.explanation?.fr ?? null})
            on conflict (id) do update set category_id = excluded.category_id, scope = excluded.scope,
              prompt_en = excluded.prompt_en, prompt_fr = excluded.prompt_fr, eligibility_en = excluded.eligibility_en,
              eligibility_fr = excluded.eligibility_fr, verification = excluded.verification, review_status = excluded.review_status,
              ambiguous_keys = excluded.ambiguous_keys, bank_version = excluded.bank_version,
              est_basis = excluded.est_basis, generator = excluded.generator, content_hash = excluded.content_hash,
-             difficulty = excluded.difficulty, answer_type = excluded.answer_type, version = questions.version + 1, updated_at = now()`;
+             difficulty = excluded.difficulty, answer_type = excluded.answer_type,
+             explanation_en = excluded.explanation_en, explanation_fr = excluded.explanation_fr, version = questions.version + 1, updated_at = now()`;
 
   await tx`delete from question_sources where question_id = ${q.id}`;
   for (const s of q.sources) {

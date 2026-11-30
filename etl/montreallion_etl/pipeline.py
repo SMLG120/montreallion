@@ -226,6 +226,21 @@ def build(refresh: bool = False, log=print) -> dict:
         validate(c)
         assign_est(c)
     cands, seed_report = verify_seed(cands)
+
+    # Step 6: the generation engine adds new, non-duplicate questions mined from the ingested entity graph.
+    from .generate import apply_policy, existing_keysets, load_config, run_engine, write_report as write_engine_report
+    from .ingest import INGEST_DIR
+
+    if not (INGEST_DIR / "summary.json").exists():
+        log("engine: no ingest output yet — running ingest + linking from the cache")
+        from .ingest import run as ingest
+        from .linking import run as link
+
+        ingest(None, refresh=refresh, log=log)
+        link(log=log)
+    engine_cands, engine_stats = run_engine(existing_keysets(cands), log)
+    write_engine_report(engine_cands, engine_stats)
+    cands += engine_cands
     ids = defaultdict(int)
     for c in cands:
         ids[c.id] += 1
@@ -235,6 +250,7 @@ def build(refresh: bool = False, log=print) -> dict:
 
     decisions = load_decisions()
     apply_decisions(cands, decisions)
+    engine_stats["policy_approved"] = apply_policy(cands, decisions, load_config()["approval"])
 
     publishable = [c for c in cands if not c.issues and c.review_status != "rejected"]
     version = "etl-" + time.strftime("%Y-%m-%d")
@@ -265,4 +281,5 @@ def build(refresh: bool = False, log=print) -> dict:
     stats = write_report(cands, seed_report, ctx, version)
     log(f"wrote {GENERATED_FILE.relative_to(GENERATED_FILE.parents[2])} ({len(publishable)} questions) and etl/out/report.md")
     stats["geo"] = stats_geo
+    stats["engine"] = {k: engine_stats.get(k) for k in ("kept", "ai", "policy_approved")}
     return stats

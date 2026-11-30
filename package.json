@@ -24,6 +24,7 @@
     "etl:review": "cd etl && python3 -m montreallion_etl review",
     "etl:audit": "cd etl && python3 -m montreallion_etl audit",
     "etl:ingest": "cd etl && python3 -m montreallion_etl ingest",
+    "etl:generate": "cd etl && python3 -m montreallion_etl generate",
     "etl:test": "cd etl && python3 -m unittest discover -s tests",
     "db:ingest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts ingest",
     "db:export-reviews": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts export-reviews",

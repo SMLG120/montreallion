@@ -35,7 +35,8 @@ export type QuestionDef = {
   ambiguous?: string[];
   answers: AnswerDef[];
   estBasis?: string;
-  generator?: { template: string; concept: string; contentHash: string };
+  generator?: { template: string; concept: string; contentHash: string; confidence?: number; ai?: { model: string; fields: string[] }; approvedBy?: string };
+  explanation?: { en: string; fr: string };
 };
 
 export type Tier = "legend" | "gem" | "expert" | "regular" | "tourist";

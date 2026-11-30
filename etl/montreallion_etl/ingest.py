@@ -31,7 +31,7 @@ from typing import Callable
 
 from . import OUT_DIR, geo
 from .http import fetch_json
-from .normalize import slugify
+from .normalize import normalize_answer, slugify
 from .sources import gtfs, montreal, osm, wikidata, wikipedia
 
 INGEST_DIR = OUT_DIR / "ingest"
@@ -153,15 +153,21 @@ def montreal_records(refresh: bool = False) -> tuple[list[Record], geo.AreaIndex
     index = geo.AreaIndex([(a.name, a.geom) for a in areas])
     url = info.get("url", "https://donnees.montreal.ca/")
     day = info.get("retrieved", "")
+    hoods, hood_info = montreal.neighbourhoods(refresh)
+    # Official display names (en dashes, e.g. "Côte-des-Neiges–Notre-Dame-de-Grâce") come from the neighbourhood file;
+    # the boundary file uses plain hyphens, kept as an alias. Same rule as pipeline.load_context; ids are unchanged.
+    official = {normalize_answer(h["area"]): h["area"] for h in hoods}
     for a in sorted(areas, key=lambda a: a.name):
         ext = f"mtl-area:{slugify(a.name)}"
+        name = official.get(normalize_answer(a.name), a.name)
         c = geo.centroid(a.geom)
         rels = [Relation("part_of", object="wikidata:Q340")] if a.kind == "borough" else []
+        al = _labels(name, None) + ([Alias(a.name, None, "alias")] if name != a.name else [])
         out.append(Record("montreal-open-data", ext, url, day, {"dataset": "limites-administratives-agglomeration", "kind": a.kind},
-                          Entity(ext, a.name, a.kind, a.name, a.name, c[1] if c else None, c[0] if c else None,
-                                 aliases=_labels(a.name, None), relations=rels)))
+                          Entity(ext, name, a.kind, name, name, c[1] if c else None, c[0] if c else None,
+                                 aliases=al, relations=rels)))
 
-    hoods, info = montreal.neighbourhoods(refresh)
+    info = hood_info
     for h in sorted(hoods, key=lambda h: (h["area"], h["name"])):
         ext = f"mtl-hood:{slugify(h['area'])}:{slugify(h['name'])}"
         out.append(Record("montreal-open-data", ext, info.get("url", url), info.get("retrieved", day), {"dataset": "quartiers"},

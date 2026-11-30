@@ -565,6 +565,32 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Measured:** 292 auto links (282 name + coordinates, 9 shared ids, 1 closed network), 50 candidates, 292 groups; all 68 métro stations linked to Wikidata. Every non-person candidate was read: all plausible (borough / park centroids 200 m–1 km from the Wikidata point, the Boustan brand tag, 3 businesses tagged with their building).
 - **Tests:** ETL 66/66 (new `test_linking.py`: every rule, the never-merge-on-names guarantees, nearest-only, cluster guard, canonical choice). `test:db` 26/26 (new: links replaced, confirmed / rejected kept, canonical recompute). Docs: `data-sources.md` (linking rules), `database-schema.md`.
 
+## Montréallion 2.0 — step 6: question-generation engine (2026-11-30, not yet committed)
+
+- **Engine** (`etl/montreallion_etl/generate.py`, runs in `etl:build`; preview `npm run etl:generate`):
+  - Mines fact groups from the ingested entity graph, with linked entities pooled into one answer.
+  - 5 specs: métro line × borough, born in Montréal × occupation × cemetery, born × occupation × team, public art × area, cultural network × area.
+  - Builds EN/FR prompts, answers with evidence refs, sources, explanation, difficulty and confidence.
+  - Scores interest, drops duplicates of existing questions (answer-set Jaccard ≥ 0.8), re-verifies every answer against the graph, and submits as `in_review`.
+  - Never guesses a label.
+- **AI** (`llm.py`):
+  - Provider-independent gateway; Claude via the official SDK (optional dependency) with structured output.
+  - Per-run and monthly budgets, a usage ledger, schema and grounding checks, and a cached draft per content hash.
+  - Drafts explanations and reviewer notes only. Skipped cleanly without the SDK or a key (the current state).
+- **Approval policy** (`etl/generate.config.json`): `manual` (default) or `trusted-sources`.
+- **Normalization fix:** borough entities use the official en-dash names, with the hyphen form kept as an alias.
+- **Bank:** +18 `in_review` questions:
+  - 6 métro line × borough;
+  - 8 born × occupation × cemetery;
+  - 4 born × occupation × team.
+  
+  Public art and cultural-network groups fell below the interest threshold. 5 line × borough groups were dropped as duplicates of `metro-in` questions. The 330 approved questions are unchanged.
+- **Schema:**
+  - Bank JSON gains optional `explanation`, plus `generator.confidence`, `ai` and `approvedBy`.
+  - The seed writes `explanation_en/fr`.
+  - The content hash includes the explanation only when present, so existing hashes and approvals are unchanged.
+- **Tests:** ETL 82/82 (new `test_generate.py`, 16 tests), `npm run check` OK, `test:db` 27/27. Docs: `docs/ai-generation.md`.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

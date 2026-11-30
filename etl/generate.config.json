@@ -1,0 +1,24 @@
+{
+  "engine": {
+    "enabled": true,
+    "per_spec_limit": 8,
+    "min_interest": 0.55,
+    "duplicate_jaccard": 0.8
+  },
+  "approval": {
+    "mode": "manual",
+    "trusted_sources": ["stm-gtfs", "montreal-open-data"],
+    "min_confidence": 0.9
+  },
+  "ai": {
+    "enabled": true,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "effort": "medium",
+    "budget": {
+      "max_requests_per_run": 40,
+      "max_usd_per_run": 1.0,
+      "max_usd_per_month": 5.0
+    }
+  }
+}

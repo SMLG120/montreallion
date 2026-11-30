@@ -472,6 +472,21 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     expect(after.approved).toBe(before.approved);
   });
 
+  it("generation-engine questions load in review with their explanation, confidence and evidence refs", async () => {
+    const rows = await sql`select id, review_status, explanation_en, explanation_fr, (generator->>'confidence')::numeric as confidence
+                           from questions where generator->>'template' like 'engine-%' order by id`;
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      expect(r.review_status).toBe("in_review"); // never published without a person (approval mode "manual")
+      expect(r.explanation_en?.length).toBeGreaterThan(20);
+      expect(r.explanation_fr?.length).toBeGreaterThan(20);
+      expect(Number(r.confidence)).toBeGreaterThan(0);
+    }
+    const [noRefs] = await sql`select count(*)::int as n from answers a join questions q on q.id = a.question_id
+                               where q.generator->>'template' like 'engine-%' and coalesce(cardinality(a.refs), 0) = 0`;
+    expect(noRefs.n).toBe(0);
+  });
+
   it("knowledge-engine schema: one entity per external id, deduplicated relationships and queue rows, server-only tables", async () => {
     const [e1] = await sql`insert into entities (external_id, canonical_name, name_en, name_fr, entity_type)
                            values ('wikidata:Q_test_berri', 'Berri-UQAM', 'Berri-UQAM', 'Berri-UQAM', 'metro_station') returning id`;

@@ -3,6 +3,7 @@
   python3 -m montreallion_etl build [--refresh]          fetch → … → publish data/generated/questions.generated.json
   python3 -m montreallion_etl audit [--before REF]         docs/QUESTION_AUDIT.md (counts, difficulty, duplicates, gaps)
   python3 -m montreallion_etl ingest [--source S ...] [--refresh]   entity + provenance records → etl/out/ingest/*.jsonl
+  python3 -m montreallion_etl generate [--no-ai]           preview the generation engine → etl/out/generate/report.md
   python3 -m montreallion_etl map                         public/map/*.geojson layers (phase D)
   python3 -m montreallion_etl review list [--status S] [--template T]
   python3 -m montreallion_etl review show ID
@@ -32,6 +33,8 @@ def main(argv: list[str] | None = None) -> None:
     b = sub.add_parser("build")
     b.add_argument("--refresh", action="store_true", help="re-download all sources (ignores cache)")
     sub.add_parser("map")
+    gen = sub.add_parser("generate")
+    gen.add_argument("--no-ai", action="store_true", help="skip the optional LLM drafting step")
     ing = sub.add_parser("ingest")
     ing.add_argument("--source", action="append", help="limit to a source (repeatable); default all")
     ing.add_argument("--refresh", action="store_true", help="re-download (ignores cache)")
@@ -63,6 +66,17 @@ def main(argv: list[str] | None = None) -> None:
             stats["linking"] = link()
         if any(v.get("status") != "ok" for v in stats.values()):
             sys.exit(1)
+        return
+
+    if a.cmd == "generate":
+        # Preview only: duplicates are checked against the last build's template questions and the seed.
+        from .generate import existing_keysets, keyset, run_engine, write_report
+
+        existing = [(c["id"], keyset(c["answers"][i]["en"] for i in range(len(c["answers"]))))
+                    for c in _candidates() if not c["generator"]["template"].startswith("engine-")]
+        existing += existing_keysets([])
+        cands, stats = run_engine(existing, gateway=None if a.no_ai else "config")
+        print(f"wrote {write_report(cands, stats)}")
         return
 
     if a.cmd == "audit":

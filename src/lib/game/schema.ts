@@ -20,7 +20,19 @@ export const questionSchema = z.object({
   /** How `est` was derived (e.g. "wikidata-sitelinks"); absent for hand-entered seed questions. */
   estBasis: z.string().optional(),
   /** ETL provenance for generated questions. */
-  generator: z.object({ template: z.string(), concept: z.string(), contentHash: z.string() }).optional(),
+  generator: z
+    .object({
+      template: z.string(),
+      concept: z.string(),
+      contentHash: z.string(),
+      /** Generation engine (step 6): 0–1 confidence, which text an LLM drafted, and a policy approval if any. */
+      confidence: z.number().min(0).max(1).optional(),
+      ai: z.object({ model: z.string(), fields: z.array(z.string()) }).optional(),
+      approvedBy: z.string().optional(),
+    })
+    .optional(),
+  /** Why the answers are what they are (generation engine questions); stored in questions.explanation_en/fr. */
+  explanation: localized.optional(),
   answers: z
     .array(
       z.object({
