@@ -59,78 +59,120 @@ export async function seed(sql: Sql, log = console.log) {
   for (const file of BANK_FILES) await seedFile(sql, file, log);
 }
 
+/** Connection-level failures (network drop, server restart): the question's transaction rolled back, so it can be retried. */
+export const isConnectionError = (e: unknown) =>
+  typeof e === "object" && e !== null && /^(CONNECTION_|ECONN|EHOSTUNREACH|EADDRNOTAVAIL|ENOTFOUND|ETIMEDOUT|EPIPE)/.test(String((e as { code?: string }).code ?? ""));
+
+export async function withRetry<T>(what: string, fn: () => Promise<T>, log: (m: string) => void, attempts = 6): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isConnectionError(e) || i >= attempts) throw e;
+      const wait = Math.min(30_000, 2_000 * 2 ** (i - 1));
+      log(`  connection lost on ${what} (${(e as { code?: string }).code}); retrying in ${wait / 1000}s`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
+const chunks = <T,>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+
+/**
+ * Seeds one bank file. Each question is written in its own transaction (all of it or none of it), so a dropped
+ * connection loses at most the question in flight: it is retried, and a rerun simply rewrites everything (upserts).
+ */
 async function seedFile(sql: Sql, file: string, log: (m: string) => void) {
   const bank = bankFileSchema.parse(JSON.parse(readFileSync(file, "utf8")));
   const generated = file.includes("generated");
-  await sql.begin(async (tx) => {
-    await tx`insert into rarity_models (id, kind, description)
-             values (${bank.rarityModel}, 'estimated', 'Editor-estimated familiarity weights; score = 100 - 90 * est / max(est)')
-             on conflict (id) do nothing`;
-    for (const [i, [id, en, fr]] of CATEGORIES.entries()) {
-      await tx`insert into categories (id, label_en, label_fr, sort) values (${id}, ${en}, ${fr}, ${i})
-               on conflict (id) do update set label_en = excluded.label_en, label_fr = excluded.label_fr, sort = excluded.sort`;
-    }
-    for (const q of bank.questions) {
-      const hash = questionContentHash(q);
-      await tx`insert into questions (id, category_id, scope, prompt_en, prompt_fr, eligibility_en, eligibility_fr, verification, review_status, ambiguous_keys, bank_version, est_basis, generator, content_hash, difficulty, answer_type)
-               values (${q.id}, ${q.category}, ${q.scope}, ${q.prompt.en}, ${q.prompt.fr}, ${q.eligibility.en}, ${q.eligibility.fr},
-                       ${q.verification}, ${q.reviewStatus}, ${q.ambiguous ?? []}, ${bank.version}, ${q.estBasis ?? "editor-estimate"},
-                       ${q.generator ? tx.json(q.generator) : null}, ${hash}, ${q.difficulty ?? null}, ${q.answerType ?? null})
-               on conflict (id) do update set category_id = excluded.category_id, scope = excluded.scope,
-                 prompt_en = excluded.prompt_en, prompt_fr = excluded.prompt_fr, eligibility_en = excluded.eligibility_en,
-                 eligibility_fr = excluded.eligibility_fr, verification = excluded.verification, review_status = excluded.review_status,
-                 ambiguous_keys = excluded.ambiguous_keys, bank_version = excluded.bank_version,
-                 est_basis = excluded.est_basis, generator = excluded.generator, content_hash = excluded.content_hash,
-                 difficulty = excluded.difficulty, answer_type = excluded.answer_type, version = questions.version + 1, updated_at = now()`;
-
-      await tx`delete from question_sources where question_id = ${q.id}`;
-      for (const s of q.sources) {
-        const [src] = await tx<{ id: number }[]>`
-          insert into sources (title, url, license, retrieved) values (${s.title}, ${s.url}, ${s.license}, ${s.retrieved})
-          on conflict (url) do update set title = excluded.title, license = excluded.license, retrieved = excluded.retrieved
-          returning id`;
-        await tx`insert into question_sources (question_id, source_id) values (${q.id}, ${src.id})`;
+  await withRetry("categories", () =>
+    sql.begin(async (tx) => {
+      await tx`insert into rarity_models (id, kind, description)
+               values (${bank.rarityModel}, 'estimated', 'Editor-estimated familiarity weights; score = 100 - 90 * est / max(est)')
+               on conflict (id) do nothing`;
+      for (const [i, [id, en, fr]] of CATEGORIES.entries()) {
+        await tx`insert into categories (id, label_en, label_fr, sort) values (${id}, ${en}, ${fr}, ${i})
+                 on conflict (id) do update set label_en = excluded.label_en, label_fr = excluded.label_fr, sort = excluded.sort`;
       }
-
-      // Answers are upserted by slug so existing submissions keep their foreign keys.
-      const slugs = q.answers.map((a) => a.id);
-      await tx`delete from answers where question_id = ${q.id} and slug <> all(${slugs})`; // fails if a removed answer was ever played
-      await tx`delete from answer_aliases where question_id = ${q.id} and source = 'seed'`;
-      // A file label/alias always wins over an appeal alias with the same key.
-      const fileKeys = q.answers.flatMap((a) => [a.en, a.fr ?? "", ...a.aliases]).map(normalizeAnswer).filter(Boolean);
-      await tx`delete from answer_aliases where question_id = ${q.id} and source = 'appeal' and normalized_key = any(${fileKeys})`;
-      for (const a of q.answers) {
-        const [row] = await tx<{ id: number }[]>`
-          insert into answers (question_id, slug, label_en, label_fr, est_weight, refs) values (${q.id}, ${a.id}, ${a.en}, ${a.fr ?? null}, ${a.est}, ${a.refs ?? []})
-          on conflict (question_id, slug) do update set label_en = excluded.label_en, label_fr = excluded.label_fr, est_weight = excluded.est_weight, refs = excluded.refs
-          returning id`;
-        const seen = new Set<string>();
-        const forms: [string, boolean][] = [[a.en, true], ...(a.fr ? [[a.fr, true] as [string, boolean]] : []), ...a.aliases.map((x): [string, boolean] => [x, false])];
-        for (const [alias, isLabel] of forms) {
-          const key = normalizeAnswer(alias);
-          if (!key || seen.has(key)) continue;
-          seen.add(key);
-          // Unique (question_id, normalized_key) rejects a key shared by two answers.
-          await tx`insert into answer_aliases (answer_id, question_id, alias, normalized_key, is_label)
-                   values (${row.id}, ${q.id}, ${alias}, ${key}, ${isLabel})`;
-        }
-      }
-      // An admin review made in the console survives reseeding as long as the content it reviewed is unchanged.
-      await tx`update questions q set review_status = r.status
-               from (select distinct on (question_id) question_id, status, content_hash from question_reviews
-                     where question_id = ${q.id} order by question_id, created_at desc, id desc) r
-               where q.id = r.question_id and r.content_hash = ${hash}`;
-    }
-    if (generated) {
-      // Generated questions that vanished from the ETL output are retired (kept for FK history, never played).
-      const ids = bank.questions.map((q) => q.id);
-      const retired = await tx`update questions set review_status = 'rejected', updated_at = now()
-                               where id like 'gen-%' and id <> all(${ids}) and review_status <> 'rejected' returning id`;
-      if (retired.length) log(`retired ${retired.length} generated questions no longer produced by the ETL`);
-    }
-  });
+    }),
+  log);
+  for (const [n, q] of bank.questions.entries()) {
+    await withRetry(q.id, () => sql.begin((tx) => seedQuestion(tx, bank.version, q)), log);
+    if ((n + 1) % 50 === 0) log(`  ${n + 1}/${bank.questions.length} questions`);
+  }
+  if (generated) {
+    // Generated questions that vanished from the ETL output are retired (kept for FK history, never played).
+    const ids = bank.questions.map((q) => q.id);
+    const retired = await withRetry("retire", () => sql`update questions set review_status = 'rejected', updated_at = now()
+                             where id like 'gen-%' and id <> all(${ids}) and review_status <> 'rejected' returning id`, log);
+    if (retired.length) log(`retired ${retired.length} generated questions no longer produced by the ETL`);
+  }
   const approved = bank.questions.filter((q) => q.reviewStatus === "approved").length;
   log(`seeded ${bank.questions.length} questions from ${file.split("/").slice(-2).join("/")} (${bank.version}; ${approved} approved)`);
+}
+
+type BankQuestion = ReturnType<typeof bankFileSchema.parse>["questions"][number];
+
+async function seedQuestion(tx: postgres.TransactionSql, version: string, q: BankQuestion) {
+  const hash = questionContentHash(q);
+  await tx`insert into questions (id, category_id, scope, prompt_en, prompt_fr, eligibility_en, eligibility_fr, verification, review_status, ambiguous_keys, bank_version, est_basis, generator, content_hash, difficulty, answer_type)
+           values (${q.id}, ${q.category}, ${q.scope}, ${q.prompt.en}, ${q.prompt.fr}, ${q.eligibility.en}, ${q.eligibility.fr},
+                   ${q.verification}, ${q.reviewStatus}, ${q.ambiguous ?? []}, ${version}, ${q.estBasis ?? "editor-estimate"},
+                   ${q.generator ? tx.json(q.generator) : null}, ${hash}, ${q.difficulty ?? null}, ${q.answerType ?? null})
+           on conflict (id) do update set category_id = excluded.category_id, scope = excluded.scope,
+             prompt_en = excluded.prompt_en, prompt_fr = excluded.prompt_fr, eligibility_en = excluded.eligibility_en,
+             eligibility_fr = excluded.eligibility_fr, verification = excluded.verification, review_status = excluded.review_status,
+             ambiguous_keys = excluded.ambiguous_keys, bank_version = excluded.bank_version,
+             est_basis = excluded.est_basis, generator = excluded.generator, content_hash = excluded.content_hash,
+             difficulty = excluded.difficulty, answer_type = excluded.answer_type, version = questions.version + 1, updated_at = now()`;
+
+  await tx`delete from question_sources where question_id = ${q.id}`;
+  for (const s of q.sources) {
+    const [src] = await tx<{ id: number }[]>`
+      insert into sources (title, url, license, retrieved) values (${s.title}, ${s.url}, ${s.license}, ${s.retrieved})
+      on conflict (url) do update set title = excluded.title, license = excluded.license, retrieved = excluded.retrieved
+      returning id`;
+    await tx`insert into question_sources (question_id, source_id) values (${q.id}, ${src.id})`;
+  }
+
+  // Answers are upserted by slug so existing submissions keep their foreign keys.
+  const slugs = q.answers.map((a) => a.id);
+  await tx`delete from answers where question_id = ${q.id} and slug <> all(${slugs})`; // fails if a removed answer was ever played
+  await tx`delete from answer_aliases where question_id = ${q.id} and source = 'seed'`;
+  // A file label/alias always wins over an appeal alias with the same key.
+  const fileKeys = q.answers.flatMap((a) => [a.en, a.fr ?? "", ...a.aliases]).map(normalizeAnswer).filter(Boolean);
+  await tx`delete from answer_aliases where question_id = ${q.id} and source = 'appeal' and normalized_key = any(${fileKeys})`;
+
+  // Batched: one multi-row upsert per 500 answers instead of one round trip each.
+  const idBySlug = new Map<string, number>();
+  for (const part of chunks(q.answers, 500)) {
+    const rows = part.map((a) => ({ question_id: q.id, slug: a.id, label_en: a.en, label_fr: a.fr ?? null, est_weight: a.est, refs: a.refs ?? [] }));
+    const out = await tx<{ id: number; slug: string }[]>`
+      insert into answers ${tx(rows, "question_id", "slug", "label_en", "label_fr", "est_weight", "refs")}
+      on conflict (question_id, slug) do update set label_en = excluded.label_en, label_fr = excluded.label_fr, est_weight = excluded.est_weight, refs = excluded.refs
+      returning id, slug`;
+    for (const r of out) idBySlug.set(r.slug, r.id);
+  }
+  const aliases: { answer_id: number; question_id: string; alias: string; normalized_key: string; is_label: boolean }[] = [];
+  for (const a of q.answers) {
+    const seen = new Set<string>();
+    const forms: [string, boolean][] = [[a.en, true], ...(a.fr ? [[a.fr, true] as [string, boolean]] : []), ...a.aliases.map((x): [string, boolean] => [x, false])];
+    for (const [alias, isLabel] of forms) {
+      const key = normalizeAnswer(alias);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      aliases.push({ answer_id: idBySlug.get(a.id)!, question_id: q.id, alias, normalized_key: key, is_label: isLabel });
+    }
+  }
+  // Unique (question_id, normalized_key) rejects a key shared by two answers.
+  for (const part of chunks(aliases, 1000)) {
+    await tx`insert into answer_aliases ${tx(part, "answer_id", "question_id", "alias", "normalized_key", "is_label")}`;
+  }
+  // An admin review made in the console survives reseeding as long as the content it reviewed is unchanged.
+  await tx`update questions q set review_status = r.status
+           from (select distinct on (question_id) question_id, status, content_hash from question_reviews
+                 where question_id = ${q.id} order by question_id, created_at desc, id desc) r
+           where q.id = r.question_id and r.content_hash = ${hash}`;
 }
 
 /** Writes console reviews of generated questions back to etl/review/decisions.json (ETL content hashes). */

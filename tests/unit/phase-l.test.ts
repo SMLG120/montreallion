@@ -110,3 +110,23 @@ describe("question counts", () => {
     expect(sumShown + sumHidden).toBe(bank.questions.length);
   });
 });
+
+// --- seed resilience ---
+describe("seed retry", () => {
+  it("retries only connection-level failures, then gives up", async () => {
+    vi.useFakeTimers();
+    const { withRetry, isConnectionError } = await import("../../scripts/db.ts");
+    expect(isConnectionError({ code: "CONNECTION_CLOSED" })).toBe(true);
+    expect(isConnectionError({ code: "EADDRNOTAVAIL" })).toBe(true);
+    expect(isConnectionError({ code: "23505" })).toBe(false); // unique violation: a data error, never retried
+    let calls = 0;
+    const flaky = withRetry("q", async () => (++calls < 3 ? Promise.reject({ code: "EHOSTUNREACH" }) : "ok"), () => {});
+    await vi.runAllTimersAsync();
+    expect(await flaky).toBe("ok");
+    expect(calls).toBe(3);
+    let dataCalls = 0;
+    await expect(withRetry("q", async () => { dataCalls++; throw { code: "23505" }; }, () => {})).rejects.toEqual({ code: "23505" });
+    expect(dataCalls).toBe(1);
+    vi.useRealTimers();
+  });
+});

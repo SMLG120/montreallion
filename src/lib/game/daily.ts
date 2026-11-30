@@ -55,8 +55,13 @@ export function difficultyQuota(count: number): Record<Difficulty, number> {
   return Object.fromEntries(levels.map((d, i) => [d, q[i]])) as Record<Difficulty, number>;
 }
 
+// Normalized answer keys per question object, computed on first use only: the bank's question objects are reused
+// across requests (5-minute cache), and a pick only ever compares the few candidates it actually considers.
+const keyCache = new WeakMap<object, Set<string>>();
 function answerKeys(q: Pickable): Set<string> {
-  return new Set((q.answers ?? []).map((a) => normalizeAnswer(a.en)).filter(Boolean));
+  let k = keyCache.get(q);
+  if (!k) keyCache.set(q, (k = new Set((q.answers ?? []).map((a) => normalizeAnswer(a.en)).filter(Boolean))));
+  return k;
 }
 
 function tooAlike(a: Set<string>, b: Set<string>): boolean {
@@ -80,7 +85,6 @@ export function pickQuestions<Q extends Pickable>(pool: Q[], rand: () => number,
     .sort((a, b) => b.k - a.k)
     .map((x) => x.q);
   const quota = difficultyQuota(count);
-  const keys = new Map(ordered.map((q) => [q.id, answerKeys(q)]));
   const picked: Q[] = [];
   const cats = new Set<CategoryId>();
   const levels: Record<Difficulty, number> = { easy: 0, medium: 0, hard: 0 };
@@ -96,7 +100,7 @@ export function pickQuestions<Q extends Pickable>(pool: Q[], rand: () => number,
       if (picked.includes(q)) continue;
       if (rule.category && cats.has(q.category)) continue;
       if (rule.difficulty && q.difficulty && levels[q.difficulty] >= quota[q.difficulty]) continue;
-      if (rule.similar && picked.some((p) => tooAlike(keys.get(p.id)!, keys.get(q.id)!))) continue;
+      if (rule.similar && picked.some((p) => tooAlike(answerKeys(p), answerKeys(q)))) continue;
       picked.push(q);
       cats.add(q.category);
       if (q.difficulty) levels[q.difficulty]++;

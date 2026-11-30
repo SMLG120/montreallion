@@ -456,4 +456,50 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     expect((await sql`select count(*)::int as n from answers`)[0].n).toBe(answers);
     expect(before.filter((q) => q.review_status === "approved" && !q.difficulty)).toEqual([]);
   });
+
+  it("reseeding is idempotent: answer ids stay stable and labels/aliases are rewritten exactly once", async () => {
+    const snap = async () => ({
+      answers: await sql`select id, question_id, slug, label_en, est_weight from answers order by id`,
+      aliases: (await sql`select count(*)::int as n from answer_aliases where source = 'seed'`)[0].n,
+      approved: (await sql`select count(*)::int as n from questions where review_status = 'approved'`)[0].n,
+    });
+    const before = await snap();
+    const db = await import("../../scripts/db.ts");
+    await db.seed(sql, () => {});
+    const after = await snap();
+    expect(after.answers).toEqual(before.answers);
+    expect(after.aliases).toBe(before.aliases);
+    expect(after.approved).toBe(before.approved);
+  });
+
+  it("knowledge-engine schema: one entity per external id, deduplicated relationships and queue rows, server-only tables", async () => {
+    const [e1] = await sql`insert into entities (external_id, canonical_name, name_en, name_fr, entity_type)
+                           values ('wikidata:Q_test_berri', 'Berri-UQAM', 'Berri-UQAM', 'Berri-UQAM', 'metro_station') returning id`;
+    const [e2] = await sql`insert into entities (external_id, canonical_name, entity_type) values ('wikidata:Q_test_green', 'Green Line', 'metro_line') returning id`;
+    await expect(sql`insert into entities (external_id, canonical_name, entity_type) values ('wikidata:Q_test_berri', 'Berri', 'metro_station')`).rejects.toThrow(/unique/);
+    await expect(sql`insert into entities (external_id, canonical_name, entity_type) values ('no prefix', 'X', 'thing')`).rejects.toThrow(/check/);
+
+    await sql`insert into entity_relationships (subject_id, predicate, object_id) values (${e1.id}, 'served_by', ${e2.id})`;
+    await expect(sql`insert into entity_relationships (subject_id, predicate, object_id) values (${e1.id}, 'served_by', ${e2.id})`).rejects.toThrow(/unique/);
+    await sql`insert into entity_relationships (subject_id, predicate, object_value) values (${e1.id}, 'opened', '1966')`;
+    await expect(sql`insert into entity_relationships (subject_id, predicate, object_value) values (${e1.id}, 'opened', '1966')`).rejects.toThrow(/unique/);
+    await expect(sql`insert into entity_relationships (subject_id, predicate) values (${e1.id}, 'opened')`).rejects.toThrow(/check/);
+
+    await sql`insert into entity_aliases (entity_id, alias, normalized_alias, language, alias_type) values (${e1.id}, 'Berri', 'berri', 'fr', 'alias')`;
+    const near = await sql`select entity_id from entity_aliases where normalized_alias % 'beri'`;
+    expect(near.map((r) => r.entity_id)).toContain(e1.id); // pg_trgm available
+
+    const qid = m.bank.seedBank().questions[0].id;
+    await sql`insert into answer_submissions (question_id, normalized_answer, sample_input) values (${qid}, 'zzunknown', 'ZZ unknown')`;
+    await expect(sql`insert into answer_submissions (question_id, normalized_answer, sample_input) values (${qid}, 'zzunknown', 'zz-unknown')`).rejects.toThrow(/unique/);
+    const [sub] = await sql`select id from answer_submissions where question_id = ${qid} and normalized_answer = 'zzunknown'`;
+    await expect(sql`insert into answer_reviews (answer_submission_id, reviewer, decision) values (${sub.id}, 'ai:test', 'accept_please')`).rejects.toThrow(/check/);
+    await sql`insert into answer_reviews (answer_submission_id, reviewer, decision, confidence) values (${sub.id}, 'ai:test', 'needs_review', 0.4)`;
+
+    expect((await sql`select count(*)::int as n from data_sources`)[0].n).toBeGreaterThanOrEqual(5);
+    const rls = await sql`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity`;
+    expect(rls).toEqual([]);
+    await sql`delete from answer_submissions where normalized_answer = 'zzunknown'`;
+    await sql`delete from entities where external_id like 'wikidata:Q_test_%'`;
+  });
 });
