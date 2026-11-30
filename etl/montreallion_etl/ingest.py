@@ -285,7 +285,36 @@ def wikidata_records(refresh: bool = False) -> list[Record]:
             qid = b["item"]["value"].rsplit("/", 1)[-1]
             add(qid, b.get("en", {}).get("value"), b.get("fr", {}).get("value"), [], etype,
                 {"sitelinks": int(b["sl"]["value"]), "queries": [key]}, [], f.retrieved)
+    coords = cached_wikidata_coords()
+    for ext, rec in by_id.items():
+        c = coords.get(ext.split(":", 1)[1])
+        if c and rec.entity:
+            rec.entity.lon, rec.entity.lat = c
+            rec.metadata["coords"] = "P625"
     return [by_id[k] for k in sorted(by_id)]
+
+
+POINT = re.compile(r"^Point\(([-\d.]+) ([-\d.]+)\)$")
+
+
+def cached_wikidata_coords() -> dict[str, tuple[float, float]]:
+    """QID → (lon, lat) from the item's OWN coordinate (P625) in coordinate queries already cached by the question and
+    map builds. A venue's coordinate (P276 → P625, `lc`) is never used as the item's location. No new requests."""
+    from .http import _load_manifest
+
+    out: dict[str, tuple[float, float]] = {}
+    for key, entry in sorted(_load_manifest().items()):
+        if not key.startswith(("wd-coords-", "wd-mappoints-")):
+            continue
+        try:
+            data = json.loads(open(entry["path"], encoding="utf-8").read())
+        except (OSError, ValueError):
+            continue
+        for b in data.get("results", {}).get("bindings", []):
+            m = POINT.match((b.get("c") or {}).get("value", ""))
+            if m:
+                out.setdefault(b["item"]["value"].rsplit("/", 1)[-1], (float(m.group(1)), float(m.group(2))))
+    return out
 
 
 # ---------------------------------------------------------------- Wikipedia (provenance records, no entities)

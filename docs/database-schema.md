@@ -24,6 +24,7 @@ Every table has row-level security enabled with no policies and no grants for cl
 | `entities` | Canonical real-world things: names (canonical / EN / FR), type, coordinates, description, `verification_status` | unique `external_id` (`wikidata:Q…`, `gtfs:…`) — merges happen only on shared ids |
 | `entity_aliases` | Alternative names with language and type (label, alias, abbreviation, historical, surname) | unique `(entity_id, normalized_alias)`; trigram index for lookup |
 | `entity_relationships` | Sourced facts: subject — predicate — object entity or literal value, optional validity dates | exactly one of object / value; unique per (subject, predicate, object/value) |
+| `entity_links` (migration `20261130000002`) | Cross-source "same thing" links: method (shared_id / name_coords / name_unique / name_nearby / person_name / manual), status (auto / candidate / confirmed / rejected), distance, evidence, reviewer. `entities.canonical_id` points each linked entity at its group's representative | `entity_a < entity_b`, unique pair; human decisions never overridden |
 | `answer_submissions` | Unknown-answer queue: one row per (question, normalized input) with a count, `validation_status` and `review_status` | unique `(question_id, normalized_answer)` |
 | `answer_reviews` | Each decision on a queued input by an admin, the entity matcher or an AI pre-screen, with confidence, reasoning and evidence | decision from a fixed list |
 | `ingestion_jobs`, `generation_jobs` | Job runs: status, timings, stats, errors | status from a fixed list |

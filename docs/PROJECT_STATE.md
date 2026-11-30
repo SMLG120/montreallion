@@ -557,6 +557,14 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Docs:** `docs/data-sources.md` (sources, licences, fetching rules, ids, ingestion).
 - **Tests:** ETL 52/52 (new `test_ingest.py`, synthetic inputs: validation, hashing, GTFS / OSM / Wikidata records, Wikipedia summary, deterministic output, failure isolation). `test:db` 25/25 (new: loader idempotency, incremental rewrite, late relationship resolution, verification kept, job rows, wrong-source failure). `npm run check` exit 0.
 
+## Montréallion 2.0 — step 5: entity normalization and linking (2026-11-30, not yet committed or loaded on Neon)
+
+- **Linking** (`etl/montreallion_etl/linking.py`, runs at the end of `npm run etl:ingest`): links the same real-world thing across sources without merging rows. Auto only on a shared explicit id with agreeing names, identical name + compatible type within 200 m, or a unique name inside a closed network (stations, lines, boroughs); people, nearby same names (≤ 1 km), brand ids and building-vs-business tags go to review; untyped Wikidata items must match the full name. Each entity keeps its best match per source; a group never holds two entities of one source.
+- **Normalization:** Wikidata entities now carry their own P625 coordinates from cached coordinate queries (1,023 items; venue coordinates never used). Names / aliases use the shared normalizer; a strict key (keeps "parc", "station") guards untyped matches.
+- **Schema:** migration `20261130000002_entity_links.sql` (additive): `entity_links` (method, status auto / candidate / confirmed / rejected, distance, evidence, reviewer), `entities.canonical_id`. Loader (`loadLinks`, `recomputeCanonical` in `scripts/ingest.ts`): rule links replaced each run, human decisions never overridden, canonical = Wikidata, then GTFS, city, OSM.
+- **Measured:** 292 auto links (282 name + coordinates, 9 shared ids, 1 closed network), 50 candidates, 292 groups; all 68 métro stations linked to Wikidata. Every non-person candidate was read: all plausible (borough / park centroids 200 m–1 km from the Wikidata point, the Boustan brand tag, 3 businesses tagged with their building).
+- **Tests:** ETL 66/66 (new `test_linking.py`: every rule, the never-merge-on-names guarantees, nearest-only, cluster guard, canonical choice). `test:db` 26/26 (new: links replaced, confirmed / rejected kept, canonical recompute). Docs: `data-sources.md` (linking rules), `database-schema.md`.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

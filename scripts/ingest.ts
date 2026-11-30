@@ -173,6 +173,86 @@ export async function resolveRelationships(sql: Sql): Promise<number> {
   return moved.count;
 }
 
+type LinkLine = { a: string; b: string; method: string; status: "auto" | "candidate"; distance_m: number | null; evidence: Record<string, unknown> };
+const SOURCE_RANK: Record<string, number> = { wikidata: 0, "stm-gtfs": 1, "montreal-open-data": 2, osm: 3 };
+
+/**
+ * Loads etl/out/ingest/links.jsonl (from `etl:ingest`'s linking step). Rule-made links (auto / candidate) are
+ * replaced by the current rules' output; a person's decision (confirmed / rejected) is never overridden. Then every
+ * entity in a group joined by auto or confirmed links gets canonical_id = the group's representative (Wikidata first,
+ * then GTFS, city data, OSM).
+ */
+export async function loadLinks(sql: Sql, links: LinkLine[], retry: Retry, log: Log) {
+  const ext = [...new Set(links.flatMap((l) => [l.a, l.b]))];
+  const idOf = new Map<string, number>();
+  for (const part of chunks(ext, 5000)) {
+    for (const r of await sql<{ id: number; external_id: string }[]>`select id, external_id from entities where external_id = any(${part})`) idOf.set(r.external_id, Number(r.id));
+  }
+  const rows = links
+    .filter((l) => idOf.has(l.a) && idOf.has(l.b))
+    .map((l) => {
+      const [x, y] = [idOf.get(l.a)!, idOf.get(l.b)!].sort((p, q) => p - q);
+      return { entity_a: x, entity_b: y, method: l.method, status: l.status, distance_m: l.distance_m, evidence: sql.json(l.evidence as postgres.JSONValue) };
+    });
+  const missing = links.length - rows.length;
+  await retry("links", () =>
+    sql.begin(async (tx) => {
+      await tx`create temporary table incoming_links (entity_a bigint, entity_b bigint) on commit drop`;
+      for (const part of chunks(rows, 1000)) {
+        await tx`insert into incoming_links ${tx(part.map((r) => ({ entity_a: r.entity_a, entity_b: r.entity_b })), "entity_a", "entity_b")}`;
+        await tx`insert into entity_links ${tx(part, "entity_a", "entity_b", "method", "status", "distance_m", "evidence")}
+                 on conflict (entity_a, entity_b) do update set method = excluded.method, status = excluded.status,
+                   distance_m = excluded.distance_m, evidence = excluded.evidence, updated_at = now()
+                 where entity_links.status in ('auto', 'candidate')`;
+      }
+      // Rule-made links the current rules no longer propose are removed; human decisions stay.
+      await tx`delete from entity_links l where l.status in ('auto', 'candidate')
+               and not exists (select 1 from incoming_links i where i.entity_a = l.entity_a and i.entity_b = l.entity_b)`;
+    }),
+  log);
+  const groups = await recomputeCanonical(sql);
+  log(`links: ${rows.length} loaded (${missing} skipped: entity not loaded), ${groups} linked groups`);
+}
+
+/** Union-find over auto + confirmed links; sets canonical_id for grouped entities and clears it for the rest. */
+export async function recomputeCanonical(sql: Sql): Promise<number> {
+  const edges = await sql<{ a: string; b: string }[]>`select entity_a::text as a, entity_b::text as b from entity_links where status in ('auto', 'confirmed')`;
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    if (!parent.has(x)) parent.set(x, x);
+    let r = x;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    for (let c = x; c !== r; ) {
+      const next = parent.get(c)!;
+      parent.set(c, r); // path compression
+      c = next;
+    }
+    return r;
+  };
+  for (const e of edges) parent.set(find(e.a), find(e.b));
+  const members = new Map<string, string[]>();
+  for (const x of parent.keys()) members.set(find(x), [...(members.get(find(x)) ?? []), x]);
+  const ids = [...parent.keys()];
+  const src = new Map<string, string>();
+  for (const part of chunks(ids, 5000)) {
+    for (const r of await sql<{ id: string; source_id: string | null }[]>`
+      select e.id::text as id, s.source_id from entities e left join source_records s on s.id = e.source_record_id where e.id = any(${part}::bigint[])`) src.set(r.id, r.source_id ?? "");
+  }
+  const assign: { id: string; canonical: string }[] = [];
+  for (const xs of members.values()) {
+    const canon = [...xs].sort((p, q) => (SOURCE_RANK[src.get(p)!] ?? 9) - (SOURCE_RANK[src.get(q)!] ?? 9) || Number(p) - Number(q))[0];
+    for (const x of xs) assign.push({ id: x, canonical: canon });
+  }
+  await sql.begin(async (tx) => {
+    await tx`update entities set canonical_id = null where canonical_id is not null`;
+    for (const part of chunks(assign, 2000)) {
+      await tx`update entities e set canonical_id = v.canonical::bigint
+               from (select * from jsonb_to_recordset(${tx.json(part)}) as x(id text, canonical text)) v where e.id = v.id::bigint`;
+    }
+  });
+  return members.size;
+}
+
 export async function ingest(sql: Sql, retry: Retry, log: Log = console.log, only: string[] = [], dir = join(import.meta.dirname, "..", "etl", "out", "ingest")) {
   const wanted = only.length ? only : [...SOURCES];
   for (const s of wanted) if (!(SOURCES as readonly string[]).includes(s)) throw new Error(`unknown source ${s}`);
@@ -186,4 +266,6 @@ export async function ingest(sql: Sql, retry: Retry, log: Log = console.log, onl
     log(`${source}: ${s.records} records (${s.unchanged} unchanged, ${s.written} written), ${s.entities} entities, ${s.aliases} aliases, ${s.relations} relations`);
   }
   log(`resolved ${await resolveRelationships(sql)} relationships to loaded entities`);
+  const linksFile = join(dir, "links.jsonl");
+  if (!only.length && existsSync(linksFile)) await loadLinks(sql, readFileSync(linksFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as LinkLine), retry, log);
 }

@@ -554,4 +554,44 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     await sql`delete from entities where external_id like 'gtfs:test:%'`;
     await sql`delete from source_records where external_id like 'gtfs:test:%'`;
   });
+
+  it("entity links: rule links replaced, human decisions kept, canonical ids follow auto + confirmed links", async () => {
+    const ing = await import("../../scripts/ingest.ts");
+    const db = await import("../../scripts/db.ts");
+    const quiet = () => {};
+    const ent = (id: string, source: string) => ({
+      content_hash: id,
+      record: { source_id: source, external_id: id, source_url: "https://example.org/x", retrieved_at: "2026-11-30", metadata: {} },
+      entity: { external_id: id, canonical_name: id, name_en: id, name_fr: null, entity_type: "place", lat: null, lon: null, description: null, aliases: [], relations: [] },
+    });
+    await ing.ingestSource(sql, "wikidata", [ent("wikidata:QL1", "wikidata"), ent("wikidata:QL2", "wikidata")], db.withRetry, quiet);
+    await ing.ingestSource(sql, "osm", [ent("osm:node/L1", "osm"), ent("osm:node/L2", "osm")], db.withRetry, quiet);
+    await ing.ingestSource(sql, "stm-gtfs", [ent("gtfs:test:L1", "stm-gtfs")], db.withRetry, quiet);
+    const link = (a: string, b: string, status: "auto" | "candidate") => ({ a, b, method: "name_coords", status, distance_m: 12.5, evidence: { name: "x" } });
+    const canon = async (id: string) => (await sql`select c.external_id from entities e left join entities c on c.id = e.canonical_id where e.external_id = ${id}`)[0].external_id;
+
+    await ing.loadLinks(sql, [link("osm:node/L1", "wikidata:QL1", "auto"), link("gtfs:test:L1", "wikidata:QL1", "auto"), link("osm:node/L2", "wikidata:QL2", "candidate")], db.withRetry, quiet);
+    expect(await canon("osm:node/L1")).toBe("wikidata:QL1"); // Wikidata is the representative
+    expect(await canon("gtfs:test:L1")).toBe("wikidata:QL1");
+    expect(await canon("osm:node/L2")).toBeNull(); // a candidate joins nothing
+
+    // A person confirms the candidate and rejects one auto link.
+    const idOf = async (x: string) => (await sql`select id from entities where external_id = ${x}`)[0].id;
+    const pair = async (x: string, y: string) => [await idOf(x), await idOf(y)].sort((p, q) => Number(p) - Number(q));
+    const [c1, c2] = await pair("osm:node/L2", "wikidata:QL2");
+    await sql`update entity_links set status = 'confirmed', reviewed_by = 'admin:test' where entity_a = ${c1} and entity_b = ${c2}`;
+    const [r1, r2] = await pair("gtfs:test:L1", "wikidata:QL1");
+    await sql`update entity_links set status = 'rejected', reviewed_by = 'admin:test' where entity_a = ${r1} and entity_b = ${r2}`;
+
+    // Next run: the rules propose the same links again, minus the OSM L1 one (rule changed).
+    await ing.loadLinks(sql, [link("gtfs:test:L1", "wikidata:QL1", "auto"), link("osm:node/L2", "wikidata:QL2", "candidate")], db.withRetry, quiet);
+    const statuses = await sql`select a.external_id as a, b.external_id as b, l.status from entity_links l join entities a on a.id = l.entity_a join entities b on b.id = l.entity_b
+                               where a.external_id like '%L%' and b.external_id like '%L%' order by 1, 2`;
+    expect(statuses.map((r) => `${[r.a, r.b].sort().join("|")}|${r.status}`).sort()).toEqual(["gtfs:test:L1|wikidata:QL1|rejected", "osm:node/L2|wikidata:QL2|confirmed"].sort());
+    expect(await canon("osm:node/L1")).toBeNull(); // its link is gone
+    expect(await canon("gtfs:test:L1")).toBeNull(); // rejected
+    expect(await canon("osm:node/L2")).toBe("wikidata:QL2"); // confirmed
+
+    await sql`delete from entities where external_id in ('wikidata:QL1', 'wikidata:QL2', 'osm:node/L1', 'osm:node/L2', 'gtfs:test:L1')`;
+  });
 });

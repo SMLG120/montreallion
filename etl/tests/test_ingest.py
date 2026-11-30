@@ -111,7 +111,8 @@ class Wikidata(unittest.TestCase):
             "wd-metro-stations": [],
         }
         fake = lambda key, *a, **k: ({"results": {"bindings": results[key]}}, mock.Mock(retrieved="2026-11-25"))
-        with mock.patch.object(phaseh, "WD_SPECS", specs), mock.patch.object(ingest, "fetch_json", side_effect=fake):
+        with mock.patch.object(phaseh, "WD_SPECS", specs), mock.patch.object(ingest, "fetch_json", side_effect=fake), \
+                mock.patch.object(ingest, "cached_wikidata_coords", return_value={"Q9": (-73.62, 45.53)}):
             out = ingest.wikidata_records()
         self.assertEqual([r.external_id for r in out], ["wikidata:Q1", "wikidata:Q9"])  # unlabelled / QID-labelled items skipped
         ken = out[0]
@@ -121,6 +122,8 @@ class Wikidata(unittest.TestCase):
         self.assertIn("Kenneth Wayne Dryden", [a.alias for a in ken.entity.aliases])
         self.assertNotIn("KD", [a.alias for a in ken.entity.aliases])  # unrelated short alt dropped
         self.assertEqual(out[1].entity.entity_type, "place")
+        self.assertEqual((out[1].entity.lat, out[1].entity.lon), (45.53, -73.62))  # the item's own P625, from cache
+        self.assertIsNone(ken.entity.lat)
 
 
 class WikipediaSummary(unittest.TestCase):

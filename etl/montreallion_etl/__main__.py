@@ -57,6 +57,10 @@ def main(argv: list[str] | None = None) -> None:
         from .ingest import run
 
         stats = run(a.source, refresh=a.refresh)
+        if not a.source:  # cross-source links need every source's output
+            from .linking import run as link
+
+            stats["linking"] = link()
         if any(v.get("status") != "ok" for v in stats.values()):
             sys.exit(1)
         return

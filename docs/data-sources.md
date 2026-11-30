@@ -38,3 +38,21 @@ npm run db:ingest  [-- wikidata]              # → Postgres (source_records, en
 - **No merging across sources here.** Entities from different sources stay separate until step 5 links them on shared external ids (e.g. an OSM `wikidata=` tag) or reviewed links — never on similar names alone.
 
 Measured on the cached sources (2026-11-30): 20,127 records, 20,087 entities (Wikidata 11,228; OpenStreetMap 7,224; city open data 1,537; GTFS 98), 24,778 relationships; 40 Wikipedia article records. A full load into an empty database takes ≈ 4 s locally; a repeat load writes nothing.
+
+## Entity linking (step 5)
+
+`npm run etl:ingest` (all sources) ends with `linking.py`, which writes `etl/out/ingest/links.jsonl`; `npm run db:ingest` loads it into `entity_links` and sets `entities.canonical_id`. Entities are never physically merged: every source keeps its row and provenance, and a link records that two rows describe one thing.
+
+| Rule | Status |
+|---|---|
+| OSM `wikidata=` tag naming an ingested item, claimed by exactly one OSM place, names agree | auto |
+| same tag, but names differ (a business tagged with its building) or several places carry it (a brand) | candidate |
+| identical normalized name, compatible type, both within 200 m | auto |
+| identical name and type in a closed network (métro / REM stations, lines, boroughs), unique on both sides | auto |
+| identical name, compatible type, 200 m – 1 km apart (or no coordinates) | candidate |
+| people with the same name in two sources | candidate (namesakes) |
+| different types, an untyped Wikidata item without the *full* name ("Jarry Park" vs the station "Jarry"), > 1 km apart, or a name shared by more than 40 entities | never linked |
+
+Safeguards: each entity keeps only its best name match per other source; a group may never contain two entities of the same source (otherwise its links go to review); a person's decision (`confirmed` / `rejected`) is never overridden by a re-run, and rule-made links the rules stop proposing are removed. The representative of a group is its Wikidata row, then GTFS, city data, OSM. Wikidata items get their own coordinates (P625) from coordinate queries already in the cache — never a venue's coordinates.
+
+Measured (2026-11-30): 292 automatic links (282 name + coordinates, 9 shared ids, 1 closed-network name), 50 for review (18 nearby names, 27 people, 5 shared ids), 292 linked groups of two; all 68 métro stations linked to Wikidata.
