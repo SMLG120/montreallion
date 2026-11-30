@@ -194,6 +194,20 @@ export async function exportReviews(sql: Sql, log = console.log, file = join(ROO
   log(`exported ${rows.length} reviews → etl/review/decisions.json (re-run npm run etl:build to publish them to data/generated)`);
 }
 
+/** Aggregate play statistics: how many questions have observed difficulty, and where it disagrees with the editorial level. */
+export async function stats(sql: Sql, log = console.log) {
+  const { difficultyReport } = await import("../src/lib/server/play-stats.ts");
+  const { DIFFICULTY_CONFIG } = await import("../src/lib/game/difficulty.ts");
+  const rows = await difficultyReport(sql);
+  const measured = rows.filter((r) => r.observed.level);
+  log(`${rows.length} played questions; ${measured.length} with ≥ ${DIFFICULTY_CONFIG.observed.minPlayers} players (observed difficulty); the rest stay editorial-only.`);
+  const off = measured.filter((r) => (r.gap ?? 0) >= 1).sort((a, b) => (b.gap ?? 0) - (a.gap ?? 0) || b.observed.players - a.observed.players);
+  for (const r of off.slice(0, 40)) {
+    log(`  ${r.questionId}: editorial ${r.editorial ?? "—"}, plays ${r.observed.level} (${Math.round(100 * r.observed.successRate!)}% of ${r.observed.players} players found an answer)`);
+  }
+  if (off.length > 40) log(`  … ${off.length - 40} more`);
+}
+
 export async function reset(sql: Sql, url = process.env.DATABASE_URL ?? "") {
   const local = /@(localhost|127\.0\.0\.1)|^postgres:\/\/\/|host=\/tmp|^postgres:\/\/[^@]*\/[^/]*$/.test(url) || !url.includes("@");
   if (!local || !/_(dev|test)(\?|$)/.test(url)) throw new Error("reset is only allowed on local *_dev or *_test databases");
@@ -207,12 +221,13 @@ if (import.meta.main) {
     if (cmd === "migrate") await migrate(sql);
     else if (cmd === "seed") await seed(sql);
     else if (cmd === "export-reviews") await exportReviews(sql);
+    else if (cmd === "stats") await stats(sql);
     else if (cmd === "ingest") await (await import("./ingest.ts")).ingest(sql, withRetry, console.log, process.argv.slice(3));
     else if (cmd === "reset") {
       await reset(sql);
       await migrate(sql);
       await seed(sql);
-    } else throw new Error("usage: node scripts/db.ts migrate|seed|reset|export-reviews|ingest [source ...]");
+    } else throw new Error("usage: node scripts/db.ts migrate|seed|reset|export-reviews|stats|ingest [source ...]");
   } finally {
     await sql.end();
   }

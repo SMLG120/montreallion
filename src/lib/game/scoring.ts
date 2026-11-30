@@ -68,3 +68,46 @@ export function rarityTable(q: QuestionDef, counts?: AnswerCounts | null): Recor
   });
   return out;
 }
+
+/* ------------------------------------------------------------------ player-based rarity statistics (step 9) */
+
+/** Distinct-player counts for one question: who tried it, who found an accepted answer, and who found each answer. */
+export type QuestionPlayCounts = { playersTried: number; playersCorrect: number; bySlug: Record<string, number> };
+
+export type AnswerRarityStats = {
+  id: string;
+  /** Distinct players who gave this answer. */
+  players: number;
+  /** Players who gave it / players who tried the question: raw discovery rate (lower on hard questions). */
+  discoveryRate: number | null;
+  /** Players who gave it / players who found any answer: the difficulty-adjusted frequency the score uses. */
+  frequency: number | null;
+  /** Score from the editor/data estimate alone. Always labelled "estimated", never presented as player data. */
+  estimatedScore: number;
+  /** What the game scores now: estimated until the question has MIN_SAMPLE players, then observed (smoothed). */
+  liveScore: number;
+  basis: RarityBasis;
+};
+
+/**
+ * Per-answer statistics for the admin and reports. "Difficulty-adjusted" means frequencies are taken among players who
+ * answered correctly, so a hard question (few correct players) doesn't make every one of its answers look rare.
+ * The raw discovery rate is shown alongside for comparison. Estimates and observations are always kept apart.
+ */
+export function answerRarityStats(q: QuestionDef, play: QuestionPlayCounts): AnswerRarityStats[] {
+  const counts: AnswerCounts = { n: Object.values(play.bySlug).reduce((s, x) => s + x, 0), bySlug: play.bySlug };
+  const estimated = rarityTable(q, null);
+  const live = rarityTable(q, counts);
+  return q.answers.map((a) => {
+    const players = play.bySlug[a.id] ?? 0;
+    return {
+      id: a.id,
+      players,
+      discoveryRate: play.playersTried ? players / play.playersTried : null,
+      frequency: play.playersCorrect ? players / play.playersCorrect : null,
+      estimatedScore: estimated[a.id].score,
+      liveScore: live[a.id].score,
+      basis: live[a.id].basis,
+    };
+  });
+}

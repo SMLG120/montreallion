@@ -1,5 +1,6 @@
 import { normalizeAnswer } from "./normalize";
 import type { CategoryId } from "./types";
+import { DIFFICULTY_CONFIG, type Difficulty } from "./difficulty";
 
 export const GAME_TZ = "America/Toronto";
 export const QUESTIONS_PER_GAME = 7;
@@ -28,10 +29,10 @@ export function seededRandom(seed: string): () => number {
   };
 }
 
-export type Difficulty = "easy" | "medium" | "hard";
+export type { Difficulty } from "./difficulty";
 
-/** Target difficulty mix of a game (Phase K); the picker meets it when the pool allows, then relaxes it. */
-export const DIFFICULTY_MIX: Record<Difficulty, number> = { easy: 0.4, medium: 0.4, hard: 0.2 };
+/** Target difficulty mix of a game (Phase K; configured in `difficulty.ts`); the picker meets it when the pool allows, then relaxes it. */
+export const DIFFICULTY_MIX: Record<Difficulty, number> = DIFFICULTY_CONFIG.mix;
 
 /**
  * Relative chance of a category's questions coming up first (1 = neutral). The picker still takes one

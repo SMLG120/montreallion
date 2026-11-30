@@ -623,6 +623,19 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Tests:** unit +1; integration +1 (the full queue flow, AI called once, survives a reseed).
 - **Not yet:** the admin queue screen (step 10), the schedule (step 12), live stage 4 (step 11).
 
+## Montréallion 2.0 — step 9: rarity and difficulty (2026-11-30, not yet committed)
+
+- **Three separate measures** (`docs/rarity-and-difficulty.md`):
+  - estimated rarity: data indicators per family, recorded in `estBasis`, and mapped to the brief's list;
+  - player-based rarity: `observed-v1`, unchanged;
+  - difficulty.
+  
+  No AI output feeds any of them, and estimates are always labelled `estimated`.
+- **Rarity statistics** (`answerRarityStats` in `scoring.ts`, `loadPlayCounts` in `src/lib/server/play-stats.ts`): players per answer, raw discovery rate, difficulty-adjusted frequency (among correct players), and estimated vs live score with its basis. These are aggregates only.
+- **Difficulty:** the configuration is in `src/lib/game/difficulty.ts`. It keeps 3 levels (owner decision), the daily mix, and the observed thresholds (30 players; ≥70% easy, <40% hard). Observed difficulty is `null` until 30 players. `npm run db:stats` reports where it disagrees with the editorial level. Editorial levels are never changed automatically.
+- **Estimates not changed:** cross-source coverage is too sparse (342 links) and pageviews are not ingested. Changing `est` would shift live scores on weak evidence. Both are recorded as future signals.
+- **Live scoring unchanged.** Tests: unit +1 file (8), integration +1.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

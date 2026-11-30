@@ -28,6 +28,7 @@
     "etl:test": "cd etl && python3 -m unittest discover -s tests",
     "db:ingest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts ingest",
     "unknown": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/unknown-answers.ts",
+    "db:stats": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts stats",
     "db:export-reviews": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts export-reviews",
     "smoke": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/smoke.ts",
     "smoke:map": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/smoke-map.ts",

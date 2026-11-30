@@ -763,4 +763,40 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
       delete g.__mlBank;
     }
   });
+
+  it("play statistics: distinct players per question and answer, observed difficulty only with enough players", async () => {
+    const { loadPlayCounts, difficultyReport } = await import("../../src/lib/server/play-stats.ts");
+    const { DIFFICULTY_CONFIG } = await import("../../src/lib/game/difficulty.ts");
+    const [{ id: qid }] = await sql<{ id: string }[]>`select id from questions where review_status = 'approved' and to_jsonb(questions) ->> 'difficulty' = 'hard' order by id limit 1`;
+    const [ans] = await sql<{ id: string; slug: string }[]>`select id::text, slug from answers where question_id = ${qid} order by slug limit 1`;
+    const [{ id: model }] = await sql<{ id: string }[]>`select id from rarity_models limit 1`;
+    const n = DIFFICULTY_CONFIG.observed.minPlayers;
+    const ids = Array.from({ length: n }, (_, i) => `dddddddd-dddd-4ddd-8ddd-${String(i).padStart(12, "0")}`);
+    const before = (await loadPlayCounts(sql, [qid])).get(qid) ?? { playersTried: 0, playersCorrect: 0, bySlug: {} };
+    try {
+      for (const [i, p] of ids.entries()) {
+        await sql`insert into players (id) values (${p})`;
+        const correct = i < n * 0.8; // 80% find an answer → plays easy
+        // Two sessions for the first player: still one player.
+        for (let k = 0; k < (i === 0 ? 2 : 1); k++) {
+          const [s] = await sql<{ id: string }[]>`insert into sessions (player_id, mode, rarity_model_id, question_ids) values (${p}, 'unlimited', ${model}, ${[qid]}) returning id`;
+          await sql`insert into submissions (session_id, position, question_id, input, status, answer_id, score, elapsed_ms)
+                    values (${s.id}, 0, ${qid}, 'x', ${correct ? "correct" : "incorrect"}, ${correct ? ans.id : null}, ${correct ? 50 : 0}, 1000)`;
+        }
+      }
+      await sql`insert into answer_stats (answer_id, question_id, correct_count, players) values (${ans.id}, ${qid}, ${n * 0.8}, ${n * 0.8})
+                on conflict (answer_id) do update set players = answer_stats.players + excluded.players`;
+      const c = (await loadPlayCounts(sql, [qid])).get(qid)!;
+      expect(c.playersTried - before.playersTried).toBe(n);
+      expect(c.playersCorrect - before.playersCorrect).toBe(n * 0.8);
+      expect(c.bySlug[ans.slug] - (before.bySlug[ans.slug] ?? 0)).toBe(n * 0.8);
+      if (before.playersTried === 0) {
+        const row = (await difficultyReport(sql)).find((r) => r.questionId === qid)!;
+        expect(row).toMatchObject({ editorial: "hard", observed: { level: "easy", players: n }, gap: 2 });
+      }
+    } finally {
+      await sql`delete from players where id = any(${ids})`;
+      await sql`update answer_stats set players = players - ${n * 0.8} where answer_id = ${ans.id}`;
+    }
+  });
 });
