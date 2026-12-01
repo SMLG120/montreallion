@@ -67,6 +67,9 @@ export async function ingestSource(sql: Sql, source: string, lines: Line[], retr
     }
     stats.written = changed.length;
     await sql`update ingestion_jobs set status = 'succeeded', finished_at = now(), stats = ${sql.json(stats)} where id = ${job.id}`;
+    // Refresh requests queued from the admin console for this source are fulfilled by this run.
+    await sql`update ingestion_jobs set status = 'succeeded', started_at = coalesce(started_at, now()), finished_at = now(),
+               stats = ${sql.json({ fulfilled_by: Number(job.id) })} where source_id = ${source} and status = 'queued'`;
     return stats;
   } catch (e) {
     await sql`update ingestion_jobs set status = 'failed', finished_at = now(), stats = ${sql.json(stats)}, error = ${String(e).slice(0, 2000)} where id = ${job.id}`;
@@ -254,6 +257,12 @@ export async function recomputeCanonical(sql: Sql): Promise<number> {
 }
 
 export async function ingest(sql: Sql, retry: Retry, log: Log = console.log, only: string[] = [], dir = join(import.meta.dirname, "..", "etl", "out", "ingest")) {
+  // `--queued`: only the sources an admin asked to refresh (ingestion_jobs status 'queued').
+  if (only.includes("--queued")) {
+    const q = await sql<{ source_id: string }[]>`select distinct source_id from ingestion_jobs where status = 'queued' and source_id is not null`;
+    only = q.map((r) => r.source_id).filter((x) => (SOURCES as readonly string[]).includes(x));
+    if (!only.length) return log("no queued ingestion requests");
+  }
   const wanted = only.length ? only : [...SOURCES];
   for (const s of wanted) if (!(SOURCES as readonly string[]).includes(s)) throw new Error(`unknown source ${s}`);
   for (const source of wanted) {

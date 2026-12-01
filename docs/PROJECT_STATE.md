@@ -636,6 +636,21 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Estimates not changed:** cross-source coverage is too sparse (342 links) and pageviews are not ingested. Changing `est` would shift live scores on weak evidence. Both are recorded as future signals.
 - **Live scoring unchanged.** Tests: unit +1 file (8), integration +1.
 
+## Montréallion 2.0 — step 10: admin dashboard (2026-11-30, not yet committed)
+
+- **Console** (`docs/admin-console.md`):
+  - **Overview:** totals, by category, source health, latest jobs.
+  - **Questions:** category and difficulty filters, and eligibility search.
+  - **Question page:** edits to text, translations, explanation and difficulty; add an alias; merge duplicate answers; rarity statistics per answer; editorial vs observed difficulty.
+  - **Submissions:** the unknown-answer queue with AI opinions and sources, and the human decisions.
+  - **Data:** source health, outdated records, errors, all jobs, queued refresh requests, and decisions on duplicate-entity links.
+  - **AI:** settings over the environment (the key is never shown), usage by month, purpose and model, and validation decisions.
+  
+  Strings are bilingual. Every page and action checks the admin session on the server.
+- **Persistence:** edits (pinned to the file version; the file wins when it changes) and merges are re-applied by `db:seed` (`src/lib/server/content-overrides.ts`). `db:ingest -- --queued` fulfils refresh requests, and the worker reads the AI settings (`gatewayFor`).
+- **Migration `20261130000004`** (additive): `question_edits`, `answer_merges`, `ai_settings`; alias source `merge`; RLS.
+- **Tests:** integration +1 (edits and merges survive a reseed, stale and invalid edits, merges keep distinct-player counts, ingestion requests fulfilled, link decisions, AI settings never enable AI without a key and never expose it). New e2e `admin-console.spec.ts` (2 tests) and the existing admin e2e pass in Postgres mode.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

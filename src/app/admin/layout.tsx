@@ -17,7 +17,10 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
             [
               ["/admin", A.nav.overview],
               ["/admin/questions", A.nav.questions],
+              ["/admin/submissions", A.console.nav.submissions],
               ["/admin/appeals", A.nav.appeals],
+              ["/admin/data", A.console.nav.data],
+              ["/admin/ai", A.console.nav.ai],
               ["/admin/names", A.nav.names],
             ] as const
           ).map(([href, label]) => (

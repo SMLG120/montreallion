@@ -25,17 +25,22 @@ export async function overview(sql: Sql, today: string) {
 }
 
 /* ------------------------------------------------------------------ questions */
-export async function listQuestions(sql: Sql, status: ReviewStatus, search: string) {
+export async function listQuestions(sql: Sql, status: ReviewStatus, search: string, opts: { category?: string; difficulty?: string } = {}) {
+  const category = opts.category ?? "";
+  const difficulty = opts.difficulty ?? "";
   const like = `%${search.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
   return sql<
-    { id: string; category_id: string; prompt_en: string; prompt_fr: string; verification: string; template: string | null; answers: number; reviewed_by: string | null }[]
+    { id: string; category_id: string; prompt_en: string; prompt_fr: string; verification: string; template: string | null; answers: number; reviewed_by: string | null; difficulty: string | null }[]
   >`
-    select q.id, q.category_id, q.prompt_en, q.prompt_fr, q.verification, q.generator->>'template' as template,
+    select q.id, q.category_id, q.prompt_en, q.prompt_fr, q.verification, q.generator->>'template' as template, to_jsonb(q) ->> 'difficulty' as difficulty,
            (select count(*)::int from answers a where a.question_id = q.id) as answers,
            (select reviewer from question_reviews r where r.question_id = q.id order by created_at desc, id desc limit 1) as reviewed_by
     from questions q
     where q.review_status = ${status}
-      and (${search} = '' or q.id ilike ${like} or q.prompt_en ilike ${like} or q.prompt_fr ilike ${like})
+      and (${search} = '' or q.id ilike ${like} or q.prompt_en ilike ${like} or q.prompt_fr ilike ${like}
+           or q.eligibility_en ilike ${like} or q.eligibility_fr ilike ${like})
+      and (${category} = '' or q.category_id = ${category})
+      and (${difficulty} = '' or (${difficulty} = 'none' and to_jsonb(q) ->> 'difficulty' is null) or to_jsonb(q) ->> 'difficulty' = ${difficulty})
     order by q.category_id, q.id
     limit 300`;
 }

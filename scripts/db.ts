@@ -14,6 +14,7 @@ import { cleanDbUrl, isLocalDb } from "../src/lib/server/db-url.ts";
 import { questionContentHash } from "../src/lib/game/content-hash.ts";
 import { normalizeAnswer } from "../src/lib/game/normalize.ts";
 import { bankFileSchema } from "../src/lib/game/schema.ts";
+import { applyAnswerMerges, applyQuestionEdit } from "../src/lib/server/content-overrides.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const MIGRATIONS = join(ROOT, "supabase", "migrations");
@@ -171,11 +172,14 @@ async function seedQuestion(tx: postgres.TransactionSql, version: string, q: Ban
   for (const part of chunks(aliases, 1000)) {
     await tx`insert into answer_aliases ${tx(part, "answer_id", "question_id", "alias", "normalized_key", "is_label")}`;
   }
+  // Console decisions (step 10): answer merges, then the edit made against this file version (if any).
+  await applyAnswerMerges(tx, q.id);
+  const effective = await applyQuestionEdit(tx, q.id, hash);
   // An admin review made in the console survives reseeding as long as the content it reviewed is unchanged.
   await tx`update questions q set review_status = r.status
            from (select distinct on (question_id) question_id, status, content_hash from question_reviews
                  where question_id = ${q.id} order by question_id, created_at desc, id desc) r
-           where q.id = r.question_id and r.content_hash = ${hash}`;
+           where q.id = r.question_id and r.content_hash = ${effective}`;
 }
 
 /** Writes console reviews of generated questions back to etl/review/decisions.json (ETL content hashes). */

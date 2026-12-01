@@ -7,11 +7,11 @@
  *   npm run unknown -- export           accepted "valid but missing" answers → etl/review/missing-answers.json
  *
  * Reads DATABASE_URL; the AI referee is used only when ANTHROPIC_API_KEY is set (see .env.example for budgets).
- * AI_MIN_PLAYERS (default 2): distinct players who must have typed an input before it is sent to the AI.
+ * AI settings: environment defaults (.env.example), overridden by the admin console (/admin/ai).
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gatewayFromEnv } from "../src/lib/server/llm.ts";
+import { effectiveAiConfig, gatewayFor } from "../src/lib/server/llm.ts";
 import { harvest, missingAnswers, verify } from "../src/lib/server/unknown-answers.ts";
 import { connect } from "./db.ts";
 
@@ -21,9 +21,11 @@ if (import.meta.main) {
   try {
     if (cmd === "harvest" || cmd === "run") await harvest(sql, {}, console.log);
     if (cmd === "verify" || cmd === "run") {
-      const gateway = gatewayFromEnv(sql, "referee");
-      console.log(gateway ? `AI referee: ${gateway.provider.model}` : "AI referee: off (no ANTHROPIC_API_KEY) — unresolved inputs stay pending");
-      await verify(sql, { limit: Number(n) || 200, gateway, minPlayersForAi: Number(process.env.AI_MIN_PLAYERS) || 2 }, console.log);
+      // Environment defaults, overridden by the admin console's AI settings.
+      const cfg = await effectiveAiConfig(sql);
+      const gateway = await gatewayFor(sql, "referee");
+      console.log(gateway ? `AI referee: ${gateway.provider.model}` : `AI referee: off (${cfg.hasKey ? "switched off" : "no ANTHROPIC_API_KEY"}) — unresolved inputs stay pending`);
+      await verify(sql, { limit: Number(n) || 200, gateway, minPlayersForAi: cfg.minPlayers }, console.log);
       if (gateway) console.log(`AI: ${gateway.requests} requests, $${gateway.spent.toFixed(4)}`);
     }
     if (cmd === "export") {

@@ -86,9 +86,15 @@ export class AnthropicProvider implements LlmProvider {
   }
 }
 
-export type AiConfig = { enabled: boolean; provider: "anthropic"; model: string; effort: Effort; maxRequestsPerRun: number; monthlyBudgetUsd: number };
+export type AiConfig = {
+  enabled: boolean; provider: "anthropic"; model: string; effort: Effort; maxRequestsPerRun: number; monthlyBudgetUsd: number;
+  /** Unknown-answer worker: distinct players before an input is sent to the referee. */
+  minPlayers: number;
+  /** Whether an API key is configured (the key itself is never exposed). */
+  hasKey: boolean;
+};
 
-export function aiConfig(env: NodeJS.ProcessEnv = process.env): AiConfig {
+export function aiConfig(env: Record<string, string | undefined> = process.env): AiConfig {
   const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
   const effort = env.AI_EFFORT === "low" || env.AI_EFFORT === "high" ? env.AI_EFFORT : "medium";
   return {
@@ -98,7 +104,55 @@ export function aiConfig(env: NodeJS.ProcessEnv = process.env): AiConfig {
     effort,
     maxRequestsPerRun: num(env.AI_MAX_REQUESTS_PER_RUN, 50),
     monthlyBudgetUsd: num(env.AI_MONTHLY_BUDGET_USD, 5),
+    minPlayers: Math.max(1, Math.round(num(env.AI_MIN_PLAYERS, 2))),
+    hasKey: !!env.ANTHROPIC_API_KEY,
   };
+}
+
+/** Models the console may choose (priced, so budgets are exact). */
+export const MODELS = Object.keys(PRICES);
+
+/** Console overrides (table ai_settings, step 10); null fields fall back to the environment. */
+export type AiSettings = {
+  enabled: boolean | null; model: string | null; effort: Effort | null; monthly_budget_usd: number | null;
+  max_requests_per_run: number | null; min_players: number | null; updated_by: string | null; updated_at: Date | null;
+};
+
+export async function loadAiSettings(sql: Sql): Promise<AiSettings | null> {
+  try {
+    const [r] = await sql<AiSettings[]>`
+      select enabled, model, effort, monthly_budget_usd::float as monthly_budget_usd, max_requests_per_run, min_players, updated_by, updated_at
+      from ai_settings where id`;
+    return r ?? null;
+  } catch (e) {
+    if ((e as { code?: string }).code === "42P01") return null; // table not migrated yet
+    throw e;
+  }
+}
+
+/** Environment defaults with console overrides. The key always comes from the environment: without it AI stays off. */
+export function withSettings(cfg: AiConfig, s: AiSettings | null): AiConfig {
+  if (!s) return cfg;
+  return {
+    ...cfg,
+    enabled: cfg.hasKey && (s.enabled ?? cfg.enabled),
+    model: s.model && MODELS.includes(s.model) ? s.model : cfg.model,
+    effort: s.effort ?? cfg.effort,
+    monthlyBudgetUsd: s.monthly_budget_usd ?? cfg.monthlyBudgetUsd,
+    maxRequestsPerRun: s.max_requests_per_run ?? cfg.maxRequestsPerRun,
+    minPlayers: s.min_players ?? cfg.minPlayers,
+  };
+}
+
+export async function effectiveAiConfig(sql: Sql, env: Record<string, string | undefined> = process.env): Promise<AiConfig> {
+  return withSettings(aiConfig(env), await loadAiSettings(sql));
+}
+
+/** A gateway using the console settings over the environment, or null when AI is off. */
+export async function gatewayFor(sql: Sql, purpose: Purpose, env: Record<string, string | undefined> = process.env): Promise<Gateway | null> {
+  const cfg = await effectiveAiConfig(sql, env);
+  if (!cfg.enabled) return null;
+  return new Gateway(new AnthropicProvider(cfg.model, cfg.effort), sql, cfg, purpose);
 }
 
 export type Purpose = "referee" | "generation" | "explanation" | "other";
@@ -160,7 +214,7 @@ export class Gateway {
 }
 
 /** A gateway from the environment, or null when AI is disabled (no key). */
-export function gatewayFromEnv(sql: Sql, purpose: Purpose, env: NodeJS.ProcessEnv = process.env): Gateway | null {
+export function gatewayFromEnv(sql: Sql, purpose: Purpose, env: Record<string, string | undefined> = process.env): Gateway | null {
   const cfg = aiConfig(env);
   if (!cfg.enabled) return null;
   return new Gateway(new AnthropicProvider(cfg.model, cfg.effort), sql, cfg, purpose);

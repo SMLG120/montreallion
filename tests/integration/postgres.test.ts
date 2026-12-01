@@ -799,4 +799,127 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
       await sql`update answer_stats set players = players - ${n * 0.8} where answer_id = ${ans.id}`;
     }
   });
+
+  it("admin console: dashboard, edits and merges that survive a reseed, ingestion requests, link decisions, AI settings", async () => {
+    const db = await import("../../scripts/db.ts");
+    const ing = await import("../../scripts/ingest.ts");
+    const c = await import("@/lib/server/admin-console");
+    const llm = await import("@/lib/server/llm");
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const quiet = () => {};
+    const P = "0adc0adc-0adc-4adc-8adc-0adc0adc0adc";
+
+    // Dashboard.
+    const d = await c.dashboard(sql);
+    const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from questions`;
+    expect(d.totals.questions).toBe(n);
+    expect(d.totals.approved).toBeGreaterThan(0);
+    expect(d.categories.reduce((s, x) => s + x.total, 0)).toBe(n);
+    expect(d.sources.map((x) => x.id)).toContain("wikidata");
+
+    // Question edit: validated, stale-checked, keeps the review status, re-applied after a reseed; the file wins once it changes.
+    const [q] = await sql<{ id: string; prompt_fr: string; content_hash: string }[]>`
+      select id, prompt_fr, content_hash from questions where review_status = 'approved' and generator is null order by id limit 1`;
+    const fields = { prompt_fr: `${q.prompt_fr} (révisé)` };
+    expect((await c.editQuestion(sql, q.id, fields, "tester", "wrong-hash", "")).result).toBe("stale");
+    expect((await c.editQuestion(sql, q.id, { explanation_en: "Because." }, "tester", q.content_hash, "")).result).toBe("invalid");
+    expect((await c.editQuestion(sql, q.id, { prompt_fr: q.prompt_fr }, "tester", q.content_hash, "")).result).toBe("unchanged");
+    expect((await c.editQuestion(sql, q.id, fields, "tester", q.content_hash, "typo")).result).toBe("ok");
+    const after = async () => (await sql<{ prompt_fr: string; review_status: string; content_hash: string }[]>`
+      select prompt_fr, review_status, content_hash from questions where id = ${q.id}`)[0];
+    expect(await after()).toMatchObject({ prompt_fr: fields.prompt_fr, review_status: "approved" });
+    await db.seed(sql, quiet);
+    const reseeded = await after();
+    expect(reseeded).toMatchObject({ prompt_fr: fields.prompt_fr, review_status: "approved" });
+    expect((await c.questionExtras(sql, q.id, reseeded.content_hash)).edits[0]).toMatchObject({ reviewer: "tester", current: true });
+    // A second edit builds on the same file version.
+    expect((await c.editQuestion(sql, q.id, { ...fields, difficulty: "hard" }, "tester", reseeded.content_hash, "")).result).toBe("ok");
+    expect((await sql`select base_hash from question_edits where question_id = ${q.id}`).map((r) => r.base_hash)).toEqual([q.content_hash, q.content_hash]);
+    // The question file changed (simulated by moving the edits' base): the file wins.
+    await sql`update question_edits set base_hash = 'old-file-version' where question_id = ${q.id}`;
+    await db.seed(sql, quiet);
+    expect(await after()).toMatchObject({ prompt_fr: q.prompt_fr, content_hash: q.content_hash });
+    await sql`delete from question_edits where question_id = ${q.id}`;
+    await sql`delete from question_reviews where question_id = ${q.id} and reviewer = 'tester'`;
+    await db.seed(sql, quiet);
+
+    // Merge duplicate answers: names become aliases, history moves, distinct players recomputed, survives a reseed.
+    const [mq] = await sql<{ question_id: string }[]>`select question_id from answers group by question_id having count(*) >= 5 order by question_id desc limit 1`;
+    const [a, b] = await sql<{ id: string; slug: string; label_en: string }[]>`
+      select id::text, slug, label_en from answers where question_id = ${mq.question_id} order by slug limit 2`;
+    const [{ id: model }] = await sql<{ id: string }[]>`select id from rarity_models limit 1`;
+    await sql`insert into players (id) values (${P})`;
+    try {
+      const [s1] = await sql<{ id: string }[]>`insert into sessions (player_id, mode, rarity_model_id, question_ids) values (${P}, 'unlimited', ${model}, ${[mq.question_id]}) returning id`;
+      await sql`insert into submissions (session_id, position, question_id, input, status, answer_id, score, elapsed_ms) values (${s1.id}, 0, ${mq.question_id}, ${b.label_en}, 'correct', ${b.id}, 50, 1000)`;
+      await sql`insert into answer_players (answer_id, player_id) values (${b.id}, ${P}), (${a.id}, ${P})`;
+      await sql`insert into answer_stats (answer_id, question_id, correct_count, players) values (${b.id}, ${mq.question_id}, 1, 1), (${a.id}, ${mq.question_id}, 1, 1)
+                on conflict (answer_id) do update set correct_count = answer_stats.correct_count + 1, players = answer_stats.players + 1`;
+      const [before] = await sql<{ c: number }[]>`select coalesce(sum(correct_count), 0)::int as c from answer_stats where answer_id in (${a.id}, ${b.id})`;
+      expect(await c.mergeAnswers(sql, mq.question_id, a.slug, a.slug, "tester", "")).toBe("same");
+      expect(await c.mergeAnswers(sql, mq.question_id, b.slug, "nope", "tester", "")).toBe("bad_answer");
+      expect(await c.mergeAnswers(sql, mq.question_id, b.slug, a.slug, "tester", "same station")).toBe("ok");
+      expect(await sql`select 1 from answers where id = ${b.id}`).toHaveLength(0);
+      expect(await sql`select answer_id::text from submissions where session_id = ${s1.id}`).toEqual([{ answer_id: a.id }]);
+      const [st] = await sql<{ correct_count: number; players: number }[]>`select correct_count, players from answer_stats where answer_id = ${a.id}`;
+      expect(st.correct_count).toBe(before.c);
+      expect(st.players).toBe((await sql`select 1 from answer_players where answer_id = ${a.id}`).length); // the player who gave both counts once
+      delete g.__mlBank;
+      const { validateLocal } = await import("@/lib/game/validate");
+      expect(validateLocal((await m.bank.getBank()).get(mq.question_id), b.label_en)).toMatchObject({ outcome: "accepted", answerId: a.slug });
+      await db.seed(sql, quiet);
+      expect(await sql`select 1 from answers where question_id = ${mq.question_id} and slug = ${b.slug}`).toHaveLength(0);
+      expect((await sql`select source from answer_aliases where question_id = ${mq.question_id} and alias = ${b.label_en}`)[0]).toEqual({ source: "merge" });
+      expect(await c.mergeAnswers(sql, mq.question_id, b.slug, a.slug, "tester", "")).toBe("bad_answer"); // already gone
+    } finally {
+      await sql`delete from players where id = ${P}`;
+      await sql`delete from answer_merges where question_id = ${mq.question_id}`;
+      await sql`delete from answer_stats where answer_id in (select id from answers where question_id = ${mq.question_id})`;
+      await db.seed(sql, quiet);
+      delete g.__mlBank;
+    }
+    expect(await sql`select 1 from answers where question_id = ${mq.question_id} and slug = ${b.slug}`).toHaveLength(1);
+
+    // Ingestion requests are queued, de-duplicated, and fulfilled by the next ingest of that source.
+    expect(await c.requestIngestion(sql, "nope", "tester", "full")).toBe("not_found");
+    expect(await c.requestIngestion(sql, "wikidata", "tester", "incremental")).toBe("ok");
+    expect(await c.requestIngestion(sql, "wikidata", "tester", "full")).toBe("already_queued");
+    expect((await c.sourceHealth(sql)).find((x) => x.id === "wikidata")?.queued).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), "ml-ingest-"));
+    writeFileSync(join(dir, "wikidata.jsonl"), JSON.stringify({
+      content_hash: "adm1", record: { source_id: "wikidata", external_id: "wikidata:QADM", source_url: "https://example.org/QADM", retrieved_at: "2026-11-30", metadata: {} },
+      entity: { external_id: "wikidata:QADM", canonical_name: "Admin Test Hall", name_en: "Admin Test Hall", name_fr: null, entity_type: "place", lat: null, lon: null, description: null, aliases: [], relations: [] },
+    }) + "\n");
+    await ing.ingest(sql, db.withRetry, quiet, ["--queued"], dir);
+    const [req] = await sql<{ status: string; stats: { fulfilled_by?: number } }[]>`
+      select status, stats from ingestion_jobs where source_id = 'wikidata' and triggered_by = 'admin:tester'`;
+    expect(req.status).toBe("succeeded");
+    expect(req.stats.fulfilled_by).toBeGreaterThan(0);
+
+    // Duplicate-entity decisions.
+    const ents = await sql<{ id: string }[]>`insert into entities (external_id, canonical_name, entity_type) values ('test:DUP1', 'Dup Hall', 'place'), ('test:DUP2', 'Dup Hall', 'place') returning id::text`;
+    const [link] = await sql<{ id: string }[]>`insert into entity_links (entity_a, entity_b, method, status) values (${ents[0].id}, ${ents[1].id}, 'name_nearby', 'candidate') returning id::text`;
+    expect((await c.linkCandidates(sql)).value.map((l) => l.id)).toContain(link.id);
+    expect(await c.decideLink(sql, Number(link.id), "rejected", "tester")).toBe("ok");
+    expect(await c.decideLink(sql, Number(link.id), "confirmed", "tester")).toBe("not_found");
+    expect((await sql`select status, reviewed_by from entity_links where id = ${link.id}`)[0]).toEqual({ status: "rejected", reviewed_by: "admin:tester" });
+
+    // AI settings override the environment, but never turn AI on without a key; unknown models are refused.
+    expect(await c.saveAiSettings(sql, { enabled: true, model: "made-up", effort: null, monthlyBudgetUsd: null, maxRequestsPerRun: null, minPlayers: null }, "tester")).toBe("bad_model");
+    expect(await c.saveAiSettings(sql, { enabled: true, model: "claude-haiku-5-5", effort: "low", monthlyBudgetUsd: 2.5, maxRequestsPerRun: 10, minPlayers: 3 }, "tester")).toBe("ok");
+    expect(await llm.effectiveAiConfig(sql, {})).toMatchObject({ enabled: false, hasKey: false, model: "claude-haiku-5-5", monthlyBudgetUsd: 2.5, maxRequestsPerRun: 10, minPlayers: 3 });
+    expect((await llm.effectiveAiConfig(sql, { ANTHROPIC_API_KEY: "k" })).enabled).toBe(true);
+    await c.saveAiSettings(sql, { enabled: false, model: null, effort: null, monthlyBudgetUsd: null, maxRequestsPerRun: null, minPlayers: null }, "tester");
+    expect(await llm.effectiveAiConfig(sql, { ANTHROPIC_API_KEY: "k", AI_MODEL: "claude-opus-5-5" })).toMatchObject({ enabled: false, model: "claude-opus-5-5", minPlayers: 2 });
+    expect(await llm.gatewayFor(sql, "referee", { ANTHROPIC_API_KEY: "k" })).toBeNull();
+    const view = await c.aiView(sql);
+    expect(JSON.stringify(view)).not.toContain('"k"'); // the key is never part of what the page gets
+    expect(view.settings?.updated_by).toBe("admin:tester");
+
+    await sql`delete from ai_settings`;
+    await sql`delete from entities where external_id in ('test:DUP1', 'test:DUP2', 'wikidata:QADM')`;
+    await sql`delete from ingestion_jobs where triggered_by = 'admin:tester'`;
+  });
 });
