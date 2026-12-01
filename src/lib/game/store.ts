@@ -41,7 +41,7 @@ export interface SessionStore {
   get(id: string): Promise<Session | null>;
   ensurePlayer(playerId: string): Promise<void>;
   /** Returns the frozen daily challenge for `dateKey`, creating it with `make()` if absent (first writer wins). */
-  getOrCreateDaily(dateKey: string, make: () => DailyChallenge): Promise<DailyChallenge>;
+  getOrCreateDaily(dateKey: string, make: () => DailyChallenge | Promise<DailyChallenge>): Promise<DailyChallenge>;
   /** Inserts a session; for daily mode, returns the player's existing session for that day instead if one exists. */
   createSession(s: Session): Promise<Session>;
   findDaily(playerId: string, dateKey: string): Promise<Session | null>;
@@ -53,6 +53,8 @@ export interface SessionStore {
   getDisplayName(playerId: string): Promise<string | null>;
   /** Question ids from the player's most recent `sessions` sessions (any mode), newest first. */
   recentQuestionIds(playerId: string, sessions: number): Promise<string[]>;
+  /** Question ids of the `days` dailies before `dateKey` (most recent first). */
+  recentDailyQuestionIds(dateKey: string, days: number): Promise<string[]>;
   setDisplayName(playerId: string, name: string | null): Promise<void>;
   /** Links a guest player to an account. A player already linked to another account is never moved (returns false). */
   linkAccount(userId: string, playerId: string): Promise<boolean>;
@@ -133,7 +135,10 @@ export function createMemoryStore(): SessionStore {
     },
     async ensurePlayer() {},
     async getOrCreateDaily(dateKey, make) {
-      if (!challenges.has(dateKey)) challenges.set(dateKey, make());
+      if (!challenges.has(dateKey)) {
+        const d = await make();
+        if (!challenges.has(dateKey)) challenges.set(dateKey, d);
+      }
       return structuredClone(challenges.get(dateKey)!);
     },
     createSession(s) {
@@ -183,6 +188,14 @@ export function createMemoryStore(): SessionStore {
     },
     async getDisplayName(playerId) {
       return names.get(playerId) ?? null;
+    },
+    async recentDailyQuestionIds(dateKey, days) {
+      return [...challenges.keys()]
+        .filter((k) => k < dateKey)
+        .sort()
+        .reverse()
+        .slice(0, days)
+        .flatMap((k) => challenges.get(k)!.questionIds);
     },
     async recentQuestionIds(playerId, n) {
       return [...sessions.values()]

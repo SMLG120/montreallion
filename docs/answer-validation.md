@@ -103,8 +103,14 @@ Every decision (deterministic, entity, AI, human) is a row in `answer_reviews`. 
 
 **Effect on players.** An accepted alias works for future players. Past scores and frozen dailies are not changed.
 
-## Not yet
+## In the live game (step 11)
 
-- **Gameplay:** stage 4 is not yet called by live gameplay; that comes in step 11, and the production entity tables are not loaded yet. Today's game uses stages 1–3, as before.
-- **Admin screen:** the queue screen and the decision buttons come in step 10.
-- **Schedule:** the scheduled run comes in step 12.
+- **Where it runs.** The answer check (the "is this right?" step before confirming) runs stages 1–3 and, when they recognize nothing and the key has at least 3 characters, stage 4 against the entity tables.
+- **Bounds.** Stage 4 is one indexed database query, limited to 400 ms (`ENTITY_TIMEOUT_MS`). On timeout or error the "not recognized" result stands, so the game never waits on it or fails because of it.
+- **What a match does.** It upgrades only that same check (same question, same input) to a match. The player then confirms it as usual, and it scores like any other answer (`matchedBy: "exact"`).
+- **Off switch.** It is off without a database, or with `ENTITY_MATCH=0`.
+- **Not covered.**
+  - An answer submitted without a check (for example, the timer ran out) uses stages 1–3.
+  - Party mode uses stages 1–3.
+  - Either way, the unknown-answer worker picks such inputs up later.
+- **On Neon.** Until entities are loaded on Neon, stage 4 finds nothing and the game behaves exactly as before.

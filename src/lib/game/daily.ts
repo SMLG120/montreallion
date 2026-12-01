@@ -78,11 +78,12 @@ function tooAlike(a: Set<string>, b: Set<string>): boolean {
  * category, then similarity) only when the pool can't satisfy it, so small or single-category pools still fill.
  * Deterministic for a given `rand`.
  */
-export function pickQuestions<Q extends Pickable>(pool: Q[], rand: () => number, count = QUESTIONS_PER_GAME): Q[] {
+export function pickQuestions<Q extends Pickable>(pool: Q[], rand: () => number, count = QUESTIONS_PER_GAME, weight: (q: Q) => number = () => 1): Q[] {
   // Weighted random order (Efraimidis–Spirakis): key = u^(1/w); with all weights 1 this is a uniform shuffle.
+  // w = category weight × the caller's per-question weight (freshness, exploration).
   const ordered = [...pool]
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map((q) => ({ q, k: rand() ** (1 / Math.max(CATEGORY_WEIGHTS[q.category] ?? 1, 1e-6)) }))
+    .map((q) => ({ q, k: rand() ** (1 / Math.max((CATEGORY_WEIGHTS[q.category] ?? 1) * weight(q), 1e-6)) }))
     .sort((a, b) => b.k - a.k)
     .map((x) => x.q);
   const quota = difficultyQuota(count);
@@ -110,6 +111,30 @@ export function pickQuestions<Q extends Pickable>(pool: Q[], rand: () => number,
   return picked;
 }
 
-export function dailyQuestions<Q extends Pickable>(pool: Q[], key: string): Q[] {
-  return pickQuestions(pool, seededRandom(`montreallion-daily:${key}`));
+/** Dailies avoid the questions of this many previous dailies while the rest of the bank is large enough. */
+export const DAILY_FRESH_DAYS = 14;
+
+/**
+ * The daily's questions: deterministic for the day (and stored once created, so every player gets the same ride).
+ * `recent` = questions of the previous dailies; they are left out when enough other questions remain
+ * (at least 6 games' worth), so a question doesn't come back within two weeks.
+ */
+export function dailyQuestions<Q extends Pickable>(pool: Q[], key: string, opts: { recent?: Iterable<string>; weight?: (q: Q) => number } = {}): Q[] {
+  const recent = new Set(opts.recent ?? []);
+  const fresh = pool.filter((q) => !recent.has(q.id));
+  const usable = fresh.length >= QUESTIONS_PER_GAME * 6 ? fresh : pool;
+  return pickQuestions(usable, seededRandom(`montreallion-daily:${key}`), QUESTIONS_PER_GAME, opts.weight);
+}
+
+/**
+ * Unlimited freshness: which questions to leave out and how to weight the rest, given the player's history
+ * (question ids, most recent first). The most recently seen questions are excluded, but never so many that fewer
+ * than `keep` candidates remain (so category and difficulty balance still work); older ones stay possible at a
+ * lower weight, and never-seen questions are preferred.
+ */
+export function freshness(poolIds: string[], history: string[], keep: number): { exclude: Set<string>; seen: Set<string> } {
+  const inPool = new Set(poolIds);
+  const order = [...new Set(history)].filter((id) => inPool.has(id));
+  const room = Math.max(0, poolIds.length - keep);
+  return { exclude: new Set(order.slice(0, room)), seen: new Set(order) };
 }

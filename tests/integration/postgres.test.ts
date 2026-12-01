@@ -922,4 +922,49 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     await sql`delete from entities where external_id in ('test:DUP1', 'test:DUP2', 'wikidata:QADM')`;
     await sql`delete from ingestion_jobs where triggered_by = 'admin:tester'`;
   });
+
+  it("live game: stage 4 recognizes a former name from the entity tables; dailies avoid recent dailies' questions", async () => {
+    const ing = await import("../../scripts/ingest.ts");
+    const db = await import("../../scripts/db.ts");
+    const PL = "5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e";
+    const e = m.engine.createEngine({ store: m.store.createPostgresStore(sql, m.bank.getBank), now }); // default lookup: this database
+    const s = await e.start(PL, "unlimited");
+    const { question } = await e.serve(s.id, PL);
+    t += 2000;
+    const q = (await m.bank.getBank()).get(question!.id);
+    const answer = q.answers[0];
+    const [row] = await sql<{ refs: string[] }[]>`select refs from answers where question_id = ${q.id} and slug = ${answer.id}`;
+    await ing.ingestSource(sql, "wikidata", [{
+      content_hash: "live1", record: { source_id: "wikidata", external_id: "wikidata:QLIVE", source_url: "https://example.org/QLIVE", retrieved_at: "2026-11-30", metadata: {} },
+      entity: { external_id: "wikidata:QLIVE", canonical_name: answer.en, name_en: answer.en, name_fr: null, entity_type: "place", lat: null, lon: null, description: null,
+                aliases: [{ alias: "Qwolfington Former Name", alias_type: "historical", language: null }], relations: [] },
+    }], db.withRetry, () => {});
+    try {
+      expect((await e.check(s.id, PL, 0, "Qwolfington Former Name")).view.status).toBe("none"); // not linked to the answer yet
+      await sql`update answers set refs = ${[...row.refs, "wikidata:QLIVE"]} where question_id = ${q.id} and slug = ${answer.id}`;
+      expect((await e.check(s.id, PL, 0, "Qwolfington Former Name")).view.status).toBe("none"); // same input: the stored check stands
+      const v = await e.check(s.id, PL, 0, "Qwolfington Former Name!!");
+      expect(v.view.status).toBe("none"); // same key → idempotent
+      // A new input (different key) is looked up and recognized.
+      const v2 = await e.check(s.id, PL, 0, "Qwolfington Former");
+      expect(v2.view.status).toBe("none");
+      await sql`insert into entity_aliases (entity_id, alias, normalized_alias, alias_type) select id, 'Qwolfington Old', 'qwolfingtonold', 'historical' from entities where external_id = 'wikidata:QLIVE'`;
+      const v3 = await e.check(s.id, PL, 0, "Qwolfington Old");
+      expect(v3.view).toMatchObject({ status: "match", candidates: [{ en: answer.en }] });
+      const { result } = await e.submit(s.id, PL, 0, "Qwolfington Old");
+      expect(result).toMatchObject({ status: "correct", answerId: answer.id });
+    } finally {
+      await sql`update answers set refs = ${row.refs} where question_id = ${q.id} and slug = ${answer.id}`;
+      await sql`delete from entities where external_id = 'wikidata:QLIVE'`;
+    }
+
+    // Dailies: two consecutive days share no question; the store reads previous dailies in date order.
+    const store = m.store.createPostgresStore(sql, m.bank.getBank);
+    const d1 = await m.engine.createEngine({ store, now: () => Date.parse("2027-01-10T15:00:00Z") }).start(PL, "daily");
+    const d2 = await m.engine.createEngine({ store, now: () => Date.parse("2027-01-11T15:00:00Z") }).start(PL, "daily");
+    expect(d2.questionIds.some((id) => d1.questionIds.includes(id))).toBe(false);
+    expect((await store.recentDailyQuestionIds("2027-01-12", 1))).toEqual(d2.questionIds);
+    await sql`delete from players where id = ${PL}`;
+    await sql`delete from daily_challenges where date_key in ('2027-01-10', '2027-01-11')`;
+  });
 });

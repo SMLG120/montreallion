@@ -651,6 +651,20 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Migration `20261130000004`** (additive): `question_edits`, `answer_merges`, `ai_settings`; alias source `merge`; RLS.
 - **Tests:** integration +1 (edits and merges survive a reseed, stale and invalid edits, merges keep distinct-player counts, ingestion requests fulfilled, link decisions, AI settings never enable AI without a key and never expose it). New e2e `admin-console.spec.ts` (2 tests) and the existing admin e2e pass in Postgres mode.
 
+## Montréallion 2.0 — step 11: engine connected to the game (2026-11-30, not yet committed)
+
+- **Answer recognition.** The live answer check now runs stage 4 (entity match) when stages 1–3 recognize nothing.
+  - It is limited to 400 ms; on timeout or error the result is unchanged. It is off without a database or with `ENTITY_MATCH=0`.
+  - A match upgrades only that same check, and the confirmed submit scores normally.
+  - Until entities are loaded on Neon, it finds nothing.
+- **Freshness** (`docs/question-selection.md`):
+  - Unlimited reads the last 40 sessions. It excludes the most recent questions while 4 games' worth remain, weights seen ones 0.35, and gives no repeats for about 40 games.
+  - Dailies leave out the previous 14 dailies' questions. They are still created once and stored, so they are the same for everyone.
+- **Variety and exploration:** under-played questions (below 30 players) weigh 1.5 in both modes. Category, difficulty and near-duplicate rules are unchanged.
+- **Stores:** `recentDailyQuestionIds` (memory and Postgres); the daily creator may be async.
+- **Unchanged:** UI, scoring, timers, accounts, avatars, party mode.
+- **Tests:** unit +1 file (7: stage 4 upgrades and fallbacks including the timeout, no repeats over 12 Unlimited games, 15 dailies without repeats, determinism); integration +1. e2e: Postgres 35 passed, 3 skipped; memory 28 passed, 2 skipped.
+
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).
 - Repo: own git repo, remote https://github.com/SMLG120/montreallion (public, `main`). The Vercel project is Git-connected: pushes to `main` deploy to production, other branches get preview URLs.

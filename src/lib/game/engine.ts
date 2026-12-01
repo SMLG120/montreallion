@@ -1,12 +1,15 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { getBank, toPublic, type Bank } from "./bank";
-import { dailyQuestions, dateKey, type Difficulty, pickQuestions, QUESTIONS_PER_GAME } from "./daily";
+import { DAILY_FRESH_DAYS, dailyQuestions, dateKey, type Difficulty, freshness, pickQuestions, QUESTIONS_PER_GAME } from "./daily";
 import { checkAnswer, matchAnswer } from "./match";
 import { normalizeAnswer } from "./normalize";
-import { rarityTable, tierFor, type Rarity, type RarityBasis } from "./scoring";
+import { MIN_SAMPLE, rarityTable, tierFor, type Rarity, type RarityBasis } from "./scoring";
 import { defaultStore, type DailyChallenge, type DayCounts, type FrozenScores, type SessionStore } from "./store";
-import type { CategoryId, Localized, PublicQuestion, Tier } from "./types";
+import type { CategoryId, Localized, PublicQuestion, QuestionDef, Tier } from "./types";
+import type { EntityLookup } from "./validate";
+import { entityMatch } from "../server/entity-match";
+import { getSql } from "../server/db";
 
 export const ANSWER_MS = 25_000;
 /** Network grace so a submit sent at 0.0s is not rejected by latency. */
@@ -15,8 +18,17 @@ export const GRACE_MS = 1_500;
 export const CONFIRM_GRACE_MS = 6_000;
 /** Distinct double-checks per question: bounds how many guesses can be tested before committing. */
 export const MAX_CHECKS = 3;
-/** Unlimited avoids questions from the player's last N sessions while enough fresh ones exist. */
-export const RECENT_SESSIONS = 4;
+/**
+ * Unlimited looks at the player's last N sessions (dailies included): the most recently seen questions are left out
+ * while enough others remain (see `freshness`), and questions seen before weigh less than never-seen ones.
+ */
+export const RECENT_SESSIONS = 40;
+/** Weight of a question the player has already seen (older than the excluded window), vs 1 for a new one. */
+export const SEEN_WEIGHT = 0.35;
+/** Weight of a question with too few players for observed rarity, vs 1: new questions get played and measured sooner. */
+export const EXPLORE_WEIGHT = 1.5;
+/** Stage 4 (entity match) is skipped if the database doesn't answer within this time: the check falls back to stages 1–3. */
+export const ENTITY_TIMEOUT_MS = 400;
 /** A category needs this many approved questions to be offered as an Unlimited filter. */
 export const MIN_CATEGORY_QUESTIONS = 3;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -119,7 +131,28 @@ export class GameError extends Error {
   }
 }
 
-type Deps = { store?: SessionStore; now: () => number; random: () => number; bank?: () => Promise<Bank> };
+/** Stage 4 lookup for one question (null = stage disabled). */
+export type EntityLookupFor = (questionId: string) => EntityLookup | null;
+
+type Deps = { store?: SessionStore; now: () => number; random: () => number; bank?: () => Promise<Bank>; entityLookup?: EntityLookupFor };
+
+/** Default stage 4: the knowledge-engine tables in Postgres. Off without a database, or with ENTITY_MATCH=0. */
+const defaultEntityLookup: EntityLookupFor = (questionId) => {
+  const sql = process.env.ENTITY_MATCH === "0" ? null : getSql();
+  return sql ? (key) => entityMatch(sql, questionId, key) : null;
+};
+
+/** Resolves to null on timeout or error: the game never waits on, or fails because of, stage 4. */
+async function lookupWithin(lookup: EntityLookup, key: string, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([lookup(key), new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)))]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Live scores for a question under the bank's current statistics. */
 function liveTable(bank: Bank, questionId: string): Record<string, Rarity> {
@@ -151,6 +184,9 @@ export function createEngine(deps: Partial<Deps> = {}) {
   const random = deps.random ?? Math.random;
   const loadBank = deps.bank ?? getBank;
   const store = async () => deps.store ?? defaultStore();
+  const entityLookup = deps.entityLookup ?? defaultEntityLookup;
+  /** Under-played questions come up a little more often, so they reach observed rarity sooner. */
+  const explore = (bank: Bank) => (q: QuestionDef) => ((bank.counts(q.id)?.n ?? 0) < MIN_SAMPLE ? EXPLORE_WEIGHT : 1);
 
   const expiredSub = (questionId: string, input: string, elapsedMs: number): Submission => ({
     questionId,
@@ -182,12 +218,15 @@ export function createEngine(deps: Partial<Deps> = {}) {
     const pool = bank.questions.filter((q) => (!category || q.category === category) && (!difficulty || q.difficulty === difficulty));
     if (pool.length < (category || difficulty ? MIN_CATEGORY_QUESTIONS : 1)) throw new GameError("unavailable");
     const count = Math.min(QUESTIONS_PER_GAME, pool.length);
-    const recent = new Set(await st.recentQuestionIds(playerId, RECENT_SESSIONS));
-    const fresh = pool.filter((q) => !recent.has(q.id));
-    const picked = pickQuestions(fresh, random, count);
+    const history = await st.recentQuestionIds(playerId, RECENT_SESSIONS);
+    // Keep at least 4 games' worth of candidates so category and difficulty balance still have room.
+    const { exclude, seen } = freshness(pool.map((q) => q.id), history, count * 4);
+    const ex = explore(bank);
+    const weight = (q: QuestionDef) => ex(q) * (seen.has(q.id) ? SEEN_WEIGHT : 1);
+    const picked = pickQuestions(pool.filter((q) => !exclude.has(q.id)), random, count, weight);
     if (picked.length < count) {
       const used = new Set(picked.map((q) => q.id));
-      picked.push(...pickQuestions(pool.filter((q) => !used.has(q.id)), random, count - picked.length));
+      picked.push(...pickQuestions(pool.filter((q) => !used.has(q.id)), random, count - picked.length, weight));
     }
     return picked.map((q) => q.id);
   }
@@ -217,8 +256,10 @@ export function createEngine(deps: Partial<Deps> = {}) {
       if (mode === "daily") {
         const existing = await st.findDaily(playerId, key);
         if (existing) return existing;
-        daily = await st.getOrCreateDaily(key, () => {
-          const ids = dailyQuestions(bank.questions, key).map((q) => q.id);
+        daily = await st.getOrCreateDaily(key, async () => {
+          // Runs once per day (when the daily is first created): leave out the last two weeks' daily questions.
+          const recent = await st.recentDailyQuestionIds(key, DAILY_FRESH_DAYS);
+          const ids = dailyQuestions(bank.questions, key, { recent, weight: explore(bank) }).map((q) => q.id);
           return { dateKey: key, questionIds: ids, rarityModel: bank.rarityModel, bankVersion: bank.version, scores: freezeScores(bank, ids) };
         });
       }
@@ -339,24 +380,31 @@ export function createEngine(deps: Partial<Deps> = {}) {
     async check(id: string, playerId: string, index: number, input: string): Promise<{ session: Session; view: CheckView }> {
       if (!UUID_RE.test(id)) throw new GameError("not_found");
       const [st, bank] = await Promise.all([store(), loadBank()]);
-      const out = await st.mutate(id, (s): CheckView => {
-        own(s, playerId);
-        if (s.finishedAt !== null) throw new GameError("finished");
-        if (index !== s.index) throw new GameError("out_of_order");
-        if (s.servedAt === null) throw new GameError("not_served");
+      const viewOf = (s: Session, p: Precheck, status: CheckView["status"] = p.kind): CheckView => {
         const q = bank.get(s.questionIds[s.index]);
         const label = (slug: string): Localized => {
           const a = q.answers.find((x) => x.id === slug)!;
           return { en: a.en, fr: a.fr ?? a.en };
         };
-        const pc = currentCheck(s);
-        const used = pc?.checks ?? 0;
-        const view = (p: Precheck, status: CheckView["status"] = p.kind): CheckView => ({
+        return {
           status,
           candidates: p.answerIds.map(label),
           checksLeft: MAX_CHECKS - p.checks,
           confirmBy: Math.max(s.servedAt! + ANSWER_MS, p.at + CONFIRM_GRACE_MS),
-        });
+        };
+      };
+      // Set when stages 1–3 recognized nothing: stage 4 (entity match) is then asked outside the transaction.
+      let unknown: { questionId: string; key: string } | null = null;
+      const out = await st.mutate(id, (s): CheckView => {
+        unknown = null;
+        own(s, playerId);
+        if (s.finishedAt !== null) throw new GameError("finished");
+        if (index !== s.index) throw new GameError("out_of_order");
+        if (s.servedAt === null) throw new GameError("not_served");
+        const q = bank.get(s.questionIds[s.index]);
+        const pc = currentCheck(s);
+        const used = pc?.checks ?? 0;
+        const view = (p: Precheck, status: CheckView["status"] = p.kind): CheckView => viewOf(s, p, status);
         if (now() - s.servedAt > ANSWER_MS + GRACE_MS) return { status: "expired", candidates: [], checksLeft: MAX_CHECKS - used, confirmBy: null };
         const trimmed = input.trim().slice(0, 120);
         const key = normalizeAnswer(trimmed);
@@ -366,9 +414,28 @@ export function createEngine(deps: Partial<Deps> = {}) {
         const r = checkAnswer(q, trimmed);
         const ids = r.kind === "match" || r.kind === "possible" ? r.answerIds : [];
         s.precheck = { index: s.index, checks: used + 1, at: now(), key, kind: r.kind, answerIds: ids, by: ids.length ? (r as { by: "exact" | "fuzzy" }).by : null };
+        if (r.kind === "none" && key.length >= 3) unknown = { questionId: q.id, key };
         return view(s.precheck);
       });
       if (!out) throw new GameError("not_found");
+
+      // Stage 4: the input is a known name of an ingested entity that is one (and only one) answer of this question.
+      // Bounded by a timeout; on any failure the "not recognized" result simply stands.
+      const u = unknown as { questionId: string; key: string } | null;
+      const lookup = u ? entityLookup(u.questionId) : null;
+      if (u && lookup) {
+        const e = await lookupWithin(lookup, u.key, ENTITY_TIMEOUT_MS);
+        if (e?.kind === "match" && bank.get(u.questionId).answers.some((a) => a.id === e.answerId)) {
+          const up = await st.mutate(id, (s): CheckView | null => {
+            const pc = currentCheck(s);
+            // Only upgrade the very check we just made (same question, same input, still unanswered).
+            if (s.finishedAt !== null || s.questionIds[s.index] !== u.questionId || !pc || pc.key !== u.key || pc.kind !== "none") return null;
+            s.precheck = { ...pc, kind: "match", answerIds: [e.answerId], by: "exact" };
+            return viewOf(s, s.precheck);
+          });
+          if (up?.result) return { session: up.session, view: up.result };
+        }
+      }
       return { session: out.session, view: out.result };
     },
 

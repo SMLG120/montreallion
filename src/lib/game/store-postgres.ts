@@ -111,7 +111,7 @@ export function createPostgresStore(sql: Sql, getBank: () => Promise<Bank>): Ses
       const existing = await sql<{ question_ids: string[]; rarity_model_id: string; bank_version: string; score_snapshot: FrozenScores }[]>`
         select question_ids, rarity_model_id, bank_version, score_snapshot from daily_challenges where date_key = ${dateKey}`;
       if (!existing.length) {
-        const d = make();
+        const d = await make();
         await sql`insert into daily_challenges (date_key, question_ids, rarity_model_id, bank_version, score_snapshot)
                   values (${dateKey}, ${d.questionIds}, ${d.rarityModel}, ${d.bankVersion}, ${sql.json(d.scores)})
                   on conflict (date_key) do nothing`;
@@ -225,6 +225,12 @@ export function createPostgresStore(sql: Sql, getBank: () => Promise<Bank>): Ses
         if (r.slug) c.bySlug[r.slug] = Number(r.c);
       }
       return out;
+    },
+
+    async recentDailyQuestionIds(dateKey, days) {
+      const rows = await sql<{ question_ids: string[] }[]>`
+        select question_ids from daily_challenges where date_key < ${dateKey} order by date_key desc limit ${days}`;
+      return rows.flatMap((r) => r.question_ids);
     },
 
     async recentQuestionIds(playerId, n) {
