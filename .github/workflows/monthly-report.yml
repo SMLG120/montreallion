@@ -1,0 +1,41 @@
+name: monthly content report
+# Monthly: coverage and category balance (bank files), observed vs editorial difficulty and outdated answers
+# (production, read-only), posted as a GitHub issue. The production part needs the "production" environment's
+# DATABASE_URL secret and is skipped without it.
+on:
+  schedule: [{ cron: "0 10 1 * *" }]
+  workflow_dispatch:
+permissions: { contents: read, issues: write }
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .nvmrc, cache: npm }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: npm install -g npm@11.19.1 && npm ci
+      - name: coverage audit (bank files)
+        run: npm run etl:audit
+      - name: production statistics (read-only)
+        if: env.DATABASE_URL != ''
+        run: |
+          npm run -s ops:check -- --markdown ops.md || true
+          npm run -s db:stats > stats.txt
+      - name: post the report
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          month=$(date -u +%Y-%m)
+          {
+            echo "Automated monthly report ($month). Read-only: nothing was changed."
+            echo
+            if [ -f ops.md ]; then cat ops.md; echo; echo "### Observed vs editorial difficulty"; echo '```'; head -c 20000 stats.txt; echo '```'; else echo "_Production statistics skipped: no DATABASE_URL secret._"; fi
+            echo
+            head -c 30000 docs/QUESTION_AUDIT.md
+          } > report.md
+          gh issue create --title "Content report $month" --body-file report.md

@@ -1,6 +1,6 @@
 # Montréallion — Project State
 
-_Last updated: 2026-11-23 · Phases 1–8 complete · **Expansion phase B (answer double-check) deployed 2026-11-23 (a8b6928; Neon migrated first)** · 49 approved questions live · LIVE at https://montreallion.vercel.app (Vercel + Neon Postgres) — see docs/DEPLOY.md_
+_Last updated: 2026-11-23 · Phases 1–8 complete · **Expansion phase B (answer double-check) deployed 2026-11-23 (a8b6928; Neon migrated first)** · 49 approved questions live · LIVE at https://montreallion.vercel.app (Vercel + Neon Postgres) — see docs/deployment.md_
 
 ## What it is
 Original, bilingual (EN/FR) Montréal rarity trivia game. 7 open-ended questions per ride, 25 s each, rarer valid answers score more (10–100). It borrows the general rarity-quiz idea only; no Krillion branding, code, art or content.
@@ -178,7 +178,7 @@ DATABASE_URL=postgres://localhost:5432/montreallion_dev npm run dev
   - Locally, `REQUIRE_PROD_CONFIG=1` turns these checks on.
 - **`npm run smoke -- <url>`** (`scripts/smoke.ts`): checks health, EN/FR pages, headers, the leaderboard API, Unlimited start, and party create/view/404. It never writes rarity stats or leaderboard rows.
 - `npm run check` runs typecheck, lint, unit and ETL tests. A GitHub Actions workflow runs everything, including the DB tests and both E2E modes, on a Postgres service on every push and PR to GitHub.
-- `.vercelignore` added; deploy steps are in `docs/DEPLOY.md`.
+- `.vercelignore` added; deploy steps are in `docs/deployment.md`.
 - **Verified locally:** production build, then `next start` on `montreallion_test` with production config. Smoke test: all checks pass.
 - **Final test pass:**
   - Unit 123/123.
@@ -664,6 +664,31 @@ Most of the spec already existed from Expansion B: the double-check (preview nev
 - **Stores:** `recentDailyQuestionIds` (memory and Postgres); the daily creator may be async.
 - **Unchanged:** UI, scoring, timers, accounts, avatars, party mode.
 - **Tests:** unit +1 file (7: stage 4 upgrades and fallbacks including the timeout, no repeats over 12 Unlimited games, 15 dailies without repeats, determinism); integration +1. e2e: Postgres 35 passed, 3 skipped; memory 28 passed, 2 skipped.
+
+## Montréallion 2.0 — step 12: automation, monitoring, deployment docs (2026-12-01, not yet committed)
+
+- **Scheduled jobs** (`.github/workflows/`, see `docs/operations.md`):
+  - `health-watch` (every 6 h, no secrets);
+  - `daily-ops`: operations check, unknown-answer worker, admin-queued refreshes. Its write steps run only when the schema is current;
+  - `weekly-data`: ingest, links, build, generate (no AI), audit and tests, then a **PR** if the bank changed (a date stamp alone doesn't count);
+  - `monthly-report`: coverage, difficulty and outdated answers, posted as an issue.
+  - None of them migrates or seeds. They need the GitHub environment `production` with the `DATABASE_URL` secret; without it they skip themselves.
+- **Monitoring:** `npm run ops:check` (`src/lib/server/ops-health.ts`) is read-only. Errors fail the daily job (and GitHub notifies); warnings include pending migrations, stale sources, AI budget at 80% and category imbalance.
+- **Other changes:**
+  - `db:ingest -- --list-queued`;
+  - ingestion jobs record their GitHub trigger;
+  - `MIGRATIONS` is exported from `scripts/db.ts`.
+- **Docs:**
+  - `deployment.md` (renamed from `DEPLOY.md`: env vars, setup, routine deploys, rollback, GitHub setup) and `operations.md`;
+  - new: `api.md`;
+  - updated: schema doc (migrations 000003 and 000004), `ai-generation.md`, README.
+- **Verified:**
+  - actionlint is clean;
+  - the daily steps ran against the test database (a queued refresh was fulfilled);
+  - the weekly ETL steps ran in a scratch worktree;
+  - the health-watch condition was checked against live production.
+  - Not yet run on GitHub.
+- **Tests:** unit +6, integration +1 (33/33). The reseed-heavy admin-console integration test now has a 60 s timeout: it took about 23 s on a loaded machine.
 
 ## Blockers
 - Content: 345 approved and live; 12 held in review with known defects (see Content review #3). Reaching 500 needs 143 more from new verified sources (see Phase H gaps).

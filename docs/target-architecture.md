@@ -93,7 +93,7 @@ flowchart LR
 ## 6. Deployment
 
 - **Frontend + API:** Vercel (existing project), `main` → production, branches → previews.
-- **Database:** Neon; additive migrations via `npm run db:migrate`, seeding via `npm run db:seed`, both run deliberately (documented in `docs/DEPLOY.md`).
+- **Database:** Neon; additive migrations via `npm run db:migrate`, seeding via `npm run db:seed`, both run deliberately (documented in `docs/deployment.md`).
 - **Data engine:** runs locally or in GitHub Actions; output is a pull request with regenerated bank files and reports, reviewed before merge.
 - **Rollback:** Vercel instant rollback for code; migrations are additive so old code keeps working; bank changes revert through git and a reseed.
 

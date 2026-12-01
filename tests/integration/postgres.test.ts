@@ -921,7 +921,7 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     await sql`delete from ai_settings`;
     await sql`delete from entities where external_id in ('test:DUP1', 'test:DUP2', 'wikidata:QADM')`;
     await sql`delete from ingestion_jobs where triggered_by = 'admin:tester'`;
-  });
+  }, 60_000); // five full reseeds
 
   it("live game: stage 4 recognizes a former name from the entity tables; dailies avoid recent dailies' questions", async () => {
     const ing = await import("../../scripts/ingest.ts");
@@ -966,5 +966,46 @@ describe.skipIf(!URL)("Postgres store (integration)", () => {
     expect((await store.recentDailyQuestionIds("2027-01-12", 1))).toEqual(d2.questionIds);
     await sql`delete from players where id = ${PL}`;
     await sql`delete from daily_challenges where date_key in ('2027-01-10', '2027-01-11')`;
+  });
+
+  it("operations check: reads the real schema without writing, and flags a failed source and a stalled worker", async () => {
+    const { readdirSync } = await import("node:fs");
+    const ops = await import("../../src/lib/server/ops-health.ts");
+    const files = readdirSync("supabase/migrations").filter((f) => f.endsWith(".sql"));
+    const before = await ops.collect(sql, files, {});
+    expect(before.migrations.applied).toEqual([...files].sort());
+    expect(before.questions.approved).toBeGreaterThan(7);
+    expect(before.sources).not.toBe("missing");
+    const [{ n: jobsBefore }] = await sql<{ n: number }[]>`select count(*)::int as n from ingestion_jobs`;
+
+    const [{ id }] = await sql<{ id: string }[]>`
+      insert into ingestion_jobs (source_id, job_type, status, triggered_by, finished_at, error)
+      values ('osm', 'incremental', 'failed', 'test', now(), 'overpass timeout') returning id::text`;
+    const PL = "0b5c0b5c-0b5c-4b5c-8b5c-0b5c0b5c0b5c";
+    await sql`insert into players (id) values (${PL})`;
+    const [sess] = await sql<{ id: string }[]>`
+      insert into sessions (player_id, mode, rarity_model_id, question_ids, created_at)
+      select ${PL}, 'unlimited', (select id from rarity_models limit 1), array[id], now() - interval '5 days'
+      from questions where review_status = 'approved' order by id limit 1 returning id`;
+    const [{ qid }] = await sql<{ qid: string }[]>`select question_ids[1] as qid from sessions where id = ${sess.id}`;
+    await sql`insert into worker_state (name, last_id) values ('harvest', 0) on conflict (name) do nothing`;
+    const [{ last }] = await sql<{ last: string }[]>`select last_id::text as last from worker_state where name = 'harvest'`;
+    await sql`insert into submissions (session_id, position, question_id, input, status, score, elapsed_ms, created_at)
+              values (${sess.id}, 0, ${qid}, 'zzz never read', 'incorrect', 0, 1000, now() - interval '5 days')`;
+    try {
+      const f = ops.assess(await ops.collect(sql, files, {}));
+      expect(f).toContainEqual(expect.objectContaining({ level: "error", area: "sources", message: expect.stringContaining("osm") }));
+      expect(f).toContainEqual(expect.objectContaining({ level: "warn", area: "ingestion", message: expect.stringContaining("overpass timeout") }));
+      expect(f).toContainEqual(expect.objectContaining({ level: "error", area: "unknown answers" }));
+      // A pending migration file is reported; nothing is applied.
+      const g = ops.assess(await ops.collect(sql, [...files, "29991231000000_future.sql"], {}));
+      expect(g).toContainEqual(expect.objectContaining({ level: "warn", area: "schema", message: expect.stringContaining("29991231000000_future.sql") }));
+      const [{ n: jobsAfter }] = await sql<{ n: number }[]>`select count(*)::int as n from ingestion_jobs`;
+      expect(jobsAfter).toBe(jobsBefore + 1); // only the row this test inserted
+    } finally {
+      await sql`delete from ingestion_jobs where id = ${id}`;
+      await sql`update worker_state set last_id = ${last} where name = 'harvest'`;
+      await sql`delete from players where id = ${PL}`;
+    }
   });
 });

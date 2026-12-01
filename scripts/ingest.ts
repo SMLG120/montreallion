@@ -258,9 +258,12 @@ export async function recomputeCanonical(sql: Sql): Promise<number> {
 
 export async function ingest(sql: Sql, retry: Retry, log: Log = console.log, only: string[] = [], dir = join(import.meta.dirname, "..", "etl", "out", "ingest")) {
   // `--queued`: only the sources an admin asked to refresh (ingestion_jobs status 'queued').
-  if (only.includes("--queued")) {
-    const q = await sql<{ source_id: string }[]>`select distinct source_id from ingestion_jobs where status = 'queued' and source_id is not null`;
-    only = q.map((r) => r.source_id).filter((x) => (SOURCES as readonly string[]).includes(x));
+  // `--list-queued`: just print those sources, space-separated (the daily workflow fetches them with the ETL first).
+  if (only.includes("--queued") || only.includes("--list-queued")) {
+    const q = await sql<{ source_id: string }[]>`select distinct source_id from ingestion_jobs where status = 'queued' and source_id is not null order by source_id`;
+    const queued = q.map((r) => r.source_id).filter((x) => (SOURCES as readonly string[]).includes(x));
+    if (only.includes("--list-queued")) return log(queued.join(" "));
+    only = queued;
     if (!only.length) return log("no queued ingestion requests");
   }
   const wanted = only.length ? only : [...SOURCES];
@@ -271,7 +274,8 @@ export async function ingest(sql: Sql, retry: Retry, log: Log = console.log, onl
       log(`${source}: no ingest file (run npm run etl:ingest)`);
       continue;
     }
-    const s = await ingestSource(sql, source, lines, retry, log);
+    // GitHub Actions runs are recorded as 'schedule' (or 'workflow_dispatch'), local runs as 'manual'.
+    const s = await ingestSource(sql, source, lines, retry, log, process.env.GITHUB_EVENT_NAME ?? "manual");
     log(`${source}: ${s.records} records (${s.unchanged} unchanged, ${s.written} written), ${s.entities} entities, ${s.aliases} aliases, ${s.relations} relations`);
   }
   log(`resolved ${await resolveRelationships(sql)} relationships to loaded entities`);

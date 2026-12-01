@@ -30,6 +30,18 @@ Every table has row-level security enabled with no policies and no grants for cl
 | `ingestion_jobs`, `generation_jobs` | Job runs: status, timings, stats, errors | status from a fixed list |
 | `ai_usage` | LLM calls: purpose, provider, model, tokens, cost | non-negative counters |
 | view `player_answer_statistics` | Per-answer submissions, distinct players and discovery rate | — |
+| `answer_submission_players` (migration `20261130000003`) | Which players typed each queued input; `answer_submissions.player_count` caches the count, `ai_reviewed_for` the content hash the AI last pre-screened against | pk `(answer_submission_id, player_id)` |
+| `worker_state` (`000003`) | Cursors of the unknown-answer worker (last `submissions.id` harvested) | pk `name` |
+
+## Admin console (migration `20261130000004`)
+
+| Table | Purpose | Key constraints |
+|---|---|---|
+| `question_edits` | Admin edits of a question's text fields, pinned to the content hash of the file version they apply to; re-applied by `db:seed`, ignored once the file changes | — (the newest edit for the current hash applies) |
+| `answer_merges` | "Answer A is the same as answer B": A's forms become aliases of B; re-applied by `db:seed` | unique `(question_id, from_slug)`; `from_slug` ≠ `into_slug` |
+| `ai_settings` | One row of console overrides for the AI environment defaults (enabled, model, effort, budget, caps) | single row (`id = true`) |
+
+`answer_aliases.source` now also takes `review`, `entity` (000003) and `merge` (000004).
 
 ## Gameplay and players
 

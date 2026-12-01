@@ -69,7 +69,8 @@ The AI step only drafts. It never adds, removes or edits answers, sources or eli
 - **Configuration** (`ai` block): `enabled`, `provider`, `model` (default `claude-opus-5-5`), `effort`, `budget`.
 - **Secrets:** `ANTHROPIC_API_KEY` comes from the environment (or an `ant auth login` profile). It is never in the repository or in frontend code.
 
-## Not yet
+## In production and automation
 
-- Recording runs in `generation_jobs` / `ai_usage` in Postgres, and showing them on the admin AI page, come with steps 8 and 10.
-- Until then, the ledger is a local file. A scheduled CI run must keep it as an artifact for the monthly cap to hold across runs.
+- The unknown-answer pre-screen (step 8) records every call in Postgres (`ai_usage`), and the admin AI page shows spend and decisions (step 10).
+- ETL drafting keeps its local ledger (`etl/out/generate/ai_usage.jsonl`). It is a deliberate local step: the weekly workflow runs `etl:generate --no-ai`, so no scheduled job spends on drafting.
+- Budgets, monitoring and the kill switches: [`operations.md`](operations.md#ai-usage-and-budget).

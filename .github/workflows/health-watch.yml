@@ -1,0 +1,24 @@
+name: health watch
+# Every 6 hours: production must answer /api/health with ok, the Postgres store, a reachable database and no
+# configuration problems. A failed run makes GitHub notify the repository owner. Read-only; needs no secrets.
+on:
+  schedule: [{ cron: "17 */6 * * *" }]
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      URL: https://montreallion.vercel.app/api/health
+    steps:
+      - name: check /api/health
+        run: |
+          for _ in 1 2 3; do
+            body=$(curl -sS --max-time 20 "$URL") && break
+            sleep 20
+          done
+          echo "$body"
+          echo "$body" | jq -e '.ok == true and .store == "postgres" and .db == "ok" and .approvedQuestions >= 7 and (.problems | length) == 0' > /dev/null \
+            || { echo "::error::production health check failed: $body"; exit 1; }
+          echo "production healthy on commit $(echo "$body" | jq -r .commit)" >> "$GITHUB_STEP_SUMMARY"

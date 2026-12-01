@@ -1,0 +1,62 @@
+name: weekly data refresh
+# Weekly: fetch the open-data sources (cached per run, throttled per host), rebuild entities and cross-source links
+# (duplicate detection), regenerate template questions, run the quality checks and the coverage audit, then open a
+# pull request with the changed bank files. Nothing reaches players until a person reviews and merges the PR, and
+# production is never seeded from here (db:seed stays a manual step, docs/deployment.md).
+on:
+  schedule: [{ cron: "40 9 * * 1" }] # Mondays
+  workflow_dispatch:
+permissions: { contents: write, pull-requests: write }
+concurrency: { group: weekly-data, cancel-in-progress: false }
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .nvmrc, cache: npm }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: npm install -g npm@11.19.1 && npm ci
+      - name: ingest every source + cross-source links
+        run: npm run etl:ingest
+      - name: build template questions (applies etl/review/decisions.json)
+        run: npm run etl:build
+      - name: generate candidates (preview, no AI)
+        run: npm run etl:generate -- --no-ai
+      - name: coverage audit (docs/QUESTION_AUDIT.md)
+        run: npm run etl:audit
+      - name: tests on the regenerated bank
+        run: npm test && npm run etl:test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: etl-out-${{ github.run_id }}
+          path: etl/out/
+          retention-days: 30
+      - name: open a pull request if the bank changed
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          files=(data/generated docs/QUESTION_AUDIT.md)
+          # The build stamps today's date in "version"; a change to that line alone is not worth a PR.
+          if ! git diff -U0 -- "${files[@]}" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -vqE '^[-+] *"version": "etl-'; then
+            echo "no content changes" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          branch="data-refresh/$(date -u +%Y-%m-%d)-${{ github.run_id }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -- "${files[@]}"
+          git commit -m "Weekly data refresh $(date -u +%Y-%m-%d)"
+          git push -u origin "$branch"
+          {
+            echo "Automated weekly refresh (run ${{ github.run_id }}). **Review before merging**: merging deploys the bank files;"
+            echo "production is seeded only by the manual \`db:seed\` step (docs/deployment.md)."
+            echo
+            echo "Full reports: the \`etl-out-${{ github.run_id }}\` artifact of the run."
+            echo
+            git diff --stat HEAD~1 -- "${files[@]}"
+            echo
+            head -c 50000 etl/out/report.md
+          } > pr.md
+          gh pr create --base main --head "$branch" --title "Weekly data refresh $(date -u +%Y-%m-%d)" --body-file pr.md

@@ -17,7 +17,7 @@ import { bankFileSchema } from "../src/lib/game/schema.ts";
 import { applyAnswerMerges, applyQuestionEdit } from "../src/lib/server/content-overrides.ts";
 
 const ROOT = join(import.meta.dirname, "..");
-const MIGRATIONS = join(ROOT, "supabase", "migrations");
+export const MIGRATIONS = join(ROOT, "supabase", "migrations");
 
 const CATEGORIES: [string, string, string][] = [
   ["transit", "Métro & transit", "Métro et transport"],

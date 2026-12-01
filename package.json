@@ -30,6 +30,7 @@
     "unknown": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/unknown-answers.ts",
     "db:stats": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts stats",
     "db:export-reviews": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db.ts export-reviews",
+    "ops:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/ops-check.ts",
     "smoke": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/smoke.ts",
     "smoke:map": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/smoke-map.ts",
     "check": "npm run typecheck && npm run lint && npm test && npm run etl:test"
